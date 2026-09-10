@@ -1,0 +1,93 @@
+WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK
+SET DEFINE OFF
+
+-- =====================================================================
+-- Component Hub Oracle 测试数据（DML）
+-- 依次插入部门、系统、分类、组件及其属性/事件/示例、角色、用户、用户角色
+-- =====================================================================
+
+-- ---------- 部门：3 个平台部门（前端平台部 / 数据平台部 / 业务平台部） ----------
+INSERT INTO SYS_DEPARTMENT (ID, CODE, NAME) VALUES (1, 'FRONTEND_PLATFORM', '前端平台部');
+INSERT INTO SYS_DEPARTMENT (ID, CODE, NAME) VALUES (2, 'DATA_PLATFORM', '数据平台部');
+INSERT INTO SYS_DEPARTMENT (ID, CODE, NAME) VALUES (3, 'BUSINESS_PLATFORM', '业务平台部');
+
+-- ---------- 系统：4 个业务系统（基础组件库 / 权限系统 / 流程平台 / 数据中台） ----------
+INSERT INTO BIZ_SYSTEM (ID, CODE, NAME, DEPT_ID, SORT_NO) VALUES (1, 'BASE_COMPONENTS', '基础组件库', 1, 10);
+INSERT INTO BIZ_SYSTEM (ID, CODE, NAME, DEPT_ID, SORT_NO) VALUES (2, 'IAM', '权限系统', 3, 20);
+INSERT INTO BIZ_SYSTEM (ID, CODE, NAME, DEPT_ID, SORT_NO) VALUES (3, 'WORKFLOW', '流程平台', 3, 30);
+INSERT INTO BIZ_SYSTEM (ID, CODE, NAME, DEPT_ID, SORT_NO) VALUES (4, 'DATA_CENTER', '数据中台', 2, 40);
+
+-- ---------- 分类：6 个组件分类（含部门归属） ----------
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (1, 'FORM', '表单组件', 'BASE', 1, 10);
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (2, 'DATA_DISPLAY', '数据展示', 'BASE', 2, 20);
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (3, 'FEEDBACK', '反馈组件', 'BASE', 1, 30);
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (4, 'PERMISSION', '权限相关', 'BUSINESS', 3, 10);
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (5, 'WORKFLOW', '流程审批', 'BUSINESS', 3, 20);
+INSERT INTO COMPONENT_CATEGORY (ID, CODE, NAME, COMPONENT_TYPE, DEPT_ID, SORT_NO) VALUES (6, 'DATA_BIZ', '数据中台', 'BUSINESS', 2, 30);
+
+-- ---------- 组件：12 个示例组件（基础组件与业务组件） ----------
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (1, 'Button', 'Button 按钮', 'BASE', 1, 1, 1, '张明', 'v2.4.1', 'PUBLISHED', '常用的操作按钮，支持多种语义、尺寸和加载状态。', '用于触发页面操作。主操作使用 primary，次级操作使用 default，危险操作使用 danger。', '按钮 button 操作 primary loading disabled', 1204, SYSTIMESTAMP - INTERVAL '30' DAY, SYSTIMESTAMP - INTERVAL '1' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (2, 'Input', 'Input 输入框', 'BASE', 1, 1, 1, '李玥', 'v2.3.0', 'PUBLISHED', '用于接收单行或多行文本输入。', '表单中使用 v-model 绑定值，并根据业务提供明确的标签和提示。', '输入框 input textarea form', 988, SYSTIMESTAMP - INTERVAL '25' DAY, SYSTIMESTAMP - INTERVAL '2' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (3, 'Select', 'Select 选择器', 'BASE', 1, 1, 1, '陈澄', 'v2.2.6', 'PUBLISHED', '从一组候选项中选择一个或多个值。', '候选项较少时优先使用，选项过多时开启筛选。', '选择器 select option multiple', 866, SYSTIMESTAMP - INTERVAL '22' DAY, SYSTIMESTAMP - INTERVAL '3' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (4, 'Table', 'Table 表格', 'BASE', 2, 4, 2, '周川', 'v3.1.0', 'PUBLISHED', '用于展示结构化数据，支持排序、选择和分页。', '大数据量必须使用服务端分页，操作列应保持紧凑。', '表格 table grid pagination', 1320, SYSTIMESTAMP - INTERVAL '20' DAY, SYSTIMESTAMP - INTERVAL '4' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (5, 'Dialog', 'Dialog 弹窗', 'BASE', 3, 1, 1, '张明', 'v2.1.8', 'PUBLISHED', '在当前页面上承载需要用户集中处理的内容。', '避免弹窗叠加，破坏性操作需要明确确认。', '弹窗 dialog modal feedback', 730, SYSTIMESTAMP - INTERVAL '18' DAY, SYSTIMESTAMP - INTERVAL '5' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (6, 'Upload', 'Upload 上传', 'BASE', 1, 1, 1, '吴桐', 'v2.0.3', 'PUBLISHED', '用于选择并上传文件，支持类型和大小校验。', '前端提示仅用于改善体验，服务端必须再次校验。', '上传 upload file', 688, SYSTIMESTAMP - INTERVAL '15' DAY, SYSTIMESTAMP - INTERVAL '6' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (7, 'UserPicker', 'UserPicker 用户选择器', 'BUSINESS', 4, 2, 3, '赵岚', 'v1.8.2', 'PUBLISHED', '面向企业组织架构的用户选择组件。', '用于人员、负责人和抄送人等业务字段。', '用户选择器 user picker organization', 812, SYSTIMESTAMP - INTERVAL '14' DAY, SYSTIMESTAMP - INTERVAL '7' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (8, 'Tree', 'Tree 树形控件', 'BUSINESS', 4, 2, 3, '赵岚', 'v1.6.0', 'PUBLISHED', '展示具有层级关系的数据，支持选择和展开。', '层级过深时应提供搜索和默认展开策略。', '树 tree hierarchy permission', 786, SYSTIMESTAMP - INTERVAL '12' DAY, SYSTIMESTAMP - INTERVAL '8' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (9, 'FlowDesigner', 'FlowDesigner 流程设计器', 'BUSINESS', 5, 3, 3, '郭宁', 'v3.0.1', 'PUBLISHED', '用于配置审批节点和流转条件的业务组件。', '发布前必须校验开始、结束节点及所有条件分支。', '流程 flow designer approval', 635, SYSTIMESTAMP - INTERVAL '10' DAY, SYSTIMESTAMP - INTERVAL '9' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (10, 'DatePicker', 'DatePicker 日期选择器', 'BUSINESS', 6, 4, 2, '周川', 'v1.4.0', 'PUBLISHED', '选择日期、日期范围或业务周期。', '跨时区系统需要明确值的时区和序列化格式。', '日期 date picker range', 592, SYSTIMESTAMP - INTERVAL '8' DAY, SYSTIMESTAMP - INTERVAL '10' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (11, 'Tooltip', 'Tooltip 文字提示', 'BASE', 3, 1, 1, '陈澄', 'v1.9.0', 'PUBLISHED', '为图标或被截断文本提供简短补充说明。', '提示文本应简短，不能承载关键操作。', '文字提示 tooltip feedback', 654, SYSTIMESTAMP - INTERVAL '7' DAY, SYSTIMESTAMP - INTERVAL '11' DAY);
+INSERT INTO COMPONENT (ID, CODE, NAME, COMPONENT_TYPE, CATEGORY_ID, SYSTEM_ID, DEPT_ID, MAINTAINER_NAME, VERSION_NO, STATUS, SUMMARY, USAGE_GUIDE, SEARCH_TEXT, VIEW_COUNT, PUBLISHED_AT, UPDATED_AT)
+VALUES (12, 'TimePicker', 'TimePicker 时间选择器', 'BASE', 1, 1, 1, '李玥', 'v1.3.2', 'PUBLISHED', '选择时间或时间范围。', '结合日期使用时需明确跨天规则。', '时间 time picker range', 566, SYSTIMESTAMP - INTERVAL '6' DAY, SYSTIMESTAMP - INTERVAL '12' DAY);
+
+-- ---------- 组件属性：Button 组件的 4 个属性（type / size / loading / disabled） ----------
+INSERT INTO COMPONENT_PROP (ID, COMPONENT_ID, NAME, DESCRIPTION, DATA_TYPE, DEFAULT_VALUE, REQUIRED, OPTIONAL_VALUES, VERSION_NO, SORT_NO) VALUES (1, 1, 'type', '按钮语义类型', 'string', 'default', 0, 'primary, success, warning, danger, default', 'v1.0.0', 10);
+INSERT INTO COMPONENT_PROP (ID, COMPONENT_ID, NAME, DESCRIPTION, DATA_TYPE, DEFAULT_VALUE, REQUIRED, OPTIONAL_VALUES, VERSION_NO, SORT_NO) VALUES (2, 1, 'size', '按钮尺寸', 'string', 'medium', 0, 'large, medium, small', 'v1.0.0', 20);
+INSERT INTO COMPONENT_PROP (ID, COMPONENT_ID, NAME, DESCRIPTION, DATA_TYPE, DEFAULT_VALUE, REQUIRED, OPTIONAL_VALUES, VERSION_NO, SORT_NO) VALUES (3, 1, 'loading', '是否显示加载状态', 'boolean', 'false', 0, 'true, false', 'v1.1.0', 30);
+INSERT INTO COMPONENT_PROP (ID, COMPONENT_ID, NAME, DESCRIPTION, DATA_TYPE, DEFAULT_VALUE, REQUIRED, OPTIONAL_VALUES, VERSION_NO, SORT_NO) VALUES (4, 1, 'disabled', '是否禁用', 'boolean', 'false', 0, 'true, false', 'v1.0.0', 40);
+
+-- ---------- 组件事件：Button 组件的 2 个事件（click / focus） ----------
+INSERT INTO COMPONENT_EVENT (ID, COMPONENT_ID, NAME, DESCRIPTION, CALLBACK_PARAMS, TRIGGER_TIMING, RETURN_TYPE, VERSION_NO, SORT_NO) VALUES (1, 1, 'click', '点击按钮时触发', 'event: MouseEvent', '用户点击且按钮未禁用时', 'void', 'v1.0.0', 10);
+INSERT INTO COMPONENT_EVENT (ID, COMPONENT_ID, NAME, DESCRIPTION, CALLBACK_PARAMS, TRIGGER_TIMING, RETURN_TYPE, VERSION_NO, SORT_NO) VALUES (2, 1, 'focus', '按钮获得焦点时触发', 'event: FocusEvent', '键盘或鼠标使按钮获得焦点时', 'void', 'v1.2.0', 20);
+
+-- ---------- 组件示例：Button 组件的「基础用法」Vue3 示例 ----------
+INSERT INTO COMPONENT_EXAMPLE (ID, COMPONENT_ID, TITLE, FRAMEWORK, DESCRIPTION, SOURCE_CODE, SORT_NO)
+VALUES (1, 1, '基础用法', 'VUE3', '通过 type 表达不同操作语义。', q'~<template>
+  <div class="button-row">
+    <ch-button type="primary">主要按钮</ch-button>
+    <ch-button>次要按钮</ch-button>
+    <ch-button type="success">成功按钮</ch-button>
+    <ch-button type="danger">危险按钮</ch-button>
+  </div>
+</template>~', 10);
+
+-- ---------- 角色：3 个系统角色（平台管理员 / 组件维护者 / 普通用户） ----------
+INSERT INTO SYS_ROLE (ID, CODE, NAME) VALUES (1, 'ADMIN', '平台管理员');
+INSERT INTO SYS_ROLE (ID, CODE, NAME) VALUES (2, 'MAINTAINER', '组件维护者');
+INSERT INTO SYS_ROLE (ID, CODE, NAME) VALUES (3, 'USER', '普通用户');
+
+-- ---------- 用户：3 个测试账号（Admin / 张明 / 普通用户，密码均为初始测试值） ----------
+INSERT INTO SYS_USER (ID, EMPLOYEE_NO, NAME, PASSWORD_HASH, DEPT_ID)
+VALUES (1, 'FE0001', 'Admin', '$2a$10$eW8phmKQLbJSK3P0tEm5jOZ6I6It8jkp9AyO33pwQI0sBdftuuoyS', 1);
+INSERT INTO SYS_USER (ID, EMPLOYEE_NO, NAME, PASSWORD_HASH, DEPT_ID)
+VALUES (2, 'FE1001', '张明', '$2a$10$eW8phmKQLbJSK3P0tEm5jOZ6I6It8jkp9AyO33pwQI0sBdftuuoyS', 1);
+INSERT INTO SYS_USER (ID, EMPLOYEE_NO, NAME, PASSWORD_HASH, DEPT_ID)
+VALUES (3, 'FE2001', '普通用户', '$2a$10$eW8phmKQLbJSK3P0tEm5jOZ6I6It8jkp9AyO33pwQI0sBdftuuoyS', 1);
+
+-- ---------- 用户角色：3 条账号与角色绑定（Admin→管理员 / 张明→维护者 / 普通用户→普通用户） ----------
+INSERT INTO SYS_USER_ROLE (ID, USER_ID, ROLE_ID) VALUES (1, 1, 1);
+INSERT INTO SYS_USER_ROLE (ID, USER_ID, ROLE_ID) VALUES (2, 2, 2);
+INSERT INTO SYS_USER_ROLE (ID, USER_ID, ROLE_ID) VALUES (3, 3, 3);
+
+COMMIT;

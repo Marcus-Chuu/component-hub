@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper">
+
+    <select id="nextTaskId" resultType="java.lang.Long">
+        select seq_ai_parse_task.nextval from dual
+    </select>
+
+    <insert id="insertTask">
+        insert into ai_parse_task
+            (id, source_type, status, stage, progress, system_id, component_type, entry_path,
+             branch_name, guidance, file_id, model_name, created_by, updated_by)
+        values
+            (#{id}, #{sourceType}, 'PENDING', 'pending', 0, #{systemId}, #{componentType}, #{entryPath},
+             #{branch, jdbcType=VARCHAR}, #{guidance, jdbcType=VARCHAR}, #{fileId, jdbcType=BIGINT},
+             #{modelName}, #{userId}, #{userId})
+    </insert>
+
+    <select id="findTask" resultType="com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper$AiTaskRow">
+        select id,
+               source_type as sourceType,
+               status,
+               stage,
+               progress,
+               system_id as systemId,
+               component_type as componentType,
+               entry_path as entryPath,
+               model_name as modelName,
+               error_code as errorCode,
+               error_message as errorMessage,
+               created_by as createdBy,
+               created_at as createdAt,
+               updated_at as updatedAt
+          from ai_parse_task
+         where id = #{id} and deleted = 0
+    </select>
+
+    <select id="findResult" resultType="com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper$AiResultRow">
+        select r.result_json as resultJson,
+               r.confidence,
+               r.warnings_json as warningsJson,
+               r.generation_mode as generationMode,
+               s.source_summary as sourceSummary
+          from ai_parse_result r
+          left join ai_parse_source s on s.task_id = r.task_id and s.deleted = 0
+         where r.task_id = #{taskId} and r.deleted = 0
+    </select>
+
+    <update id="cancel">
+        update ai_parse_task
+           set status = 'CANCELLED', stage = 'cancelled', updated_by = #{userId}, updated_at = systimestamp
+         where id = #{id} and status in ('PENDING', 'RUNNING')
+    </update>
+
+    <update id="start">
+        update ai_parse_task
+           set status = 'RUNNING', stage = #{stage}, progress = #{progress}, updated_at = systimestamp
+         where id = #{id} and status = 'PENDING'
+    </update>
+
+    <update id="updateProgress">
+        update ai_parse_task
+           set stage = #{stage}, progress = #{progress}, updated_at = systimestamp
+         where id = #{id} and status = 'RUNNING'
+    </update>
+
+    <insert id="insertResult">
+        insert into ai_parse_result
+            (id, task_id, result_json, confidence, warnings_json, generation_mode, created_by, updated_by)
+        values
+            (seq_ai_parse_result.nextval, #{taskId},
+             #{resultJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{confidence},
+             #{warningsJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{mode}, #{userId}, #{userId})
+    </insert>
+
+    <update id="complete">
+        update ai_parse_task
+           set status = 'COMPLETED', stage = 'completed', progress = 100, model_name = #{modelName},
+               updated_by = #{userId}, updated_at = systimestamp
+         where id = #{id} and status &lt;&gt; 'CANCELLED'
+    </update>
+
+    <update id="fail">
+        update ai_parse_task
+           set status = 'FAILED', stage = 'failed', error_code = #{errorCode},
+               error_message = #{errorMessage}, updated_at = systimestamp
+         where id = #{id}
+    </update>
+
+    <insert id="insertSource">
+        insert into ai_parse_source
+            (id, task_id, source_summary, commit_id, file_id, context_hash, created_by, updated_by)
+        values
+            (seq_ai_parse_source.nextval, #{taskId}, #{summary}, #{commitId, jdbcType=VARCHAR}, #{fileId, jdbcType=BIGINT},
+             #{contextHash}, #{userId}, #{userId})
+    </insert>
+
+    <select id="findStatus" resultType="java.lang.String">
+        select status from ai_parse_task where id = #{id} and deleted = 0
+    </select>
+</mapper>

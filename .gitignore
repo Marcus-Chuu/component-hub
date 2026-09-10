@@ -1,0 +1,26 @@
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local caches and runtime files
+.npm-cache/
+**/.run/
+*.log
+
+# Java
+**/target/
+
+# Node
+**/node_modules/
+**/dist/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Local secrets
+.env
+.env.*
+!.env.example
+application-local-secret.yml

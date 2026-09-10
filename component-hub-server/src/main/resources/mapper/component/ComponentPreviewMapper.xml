@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.component.infrastructure.mapper.ComponentPreviewMapper">
+
+    <select id="findByComponentId" resultType="com.company.componenthub.component.infrastructure.mapper.ComponentPreviewMapper$PreviewRow">
+        select entry_file,
+               file_bundle_json as files_json,
+               default_slot,
+               warnings_json
+          from component_preview
+         where component_id = #{componentId} and deleted = 0
+    </select>
+
+    <update id="update">
+        update component_preview
+           set entry_file = #{entryFile},
+               file_bundle_json = #{filesJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+               default_slot = #{defaultSlot},
+               warnings_json = #{warningsJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+               deleted = 0,
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where component_id = #{componentId}
+    </update>
+
+    <insert id="insert">
+        insert into component_preview
+            (id, component_id, entry_file, file_bundle_json, default_slot, warnings_json, created_by, updated_by)
+        values
+            (seq_component_preview.nextval, #{componentId}, #{entryFile},
+             #{filesJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{defaultSlot},
+             #{warningsJson, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{userId}, #{userId})
+    </insert>
+</mapper>

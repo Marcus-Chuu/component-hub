@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.local
+
+# 缓存与临时文件
+CodexComponentHub.npm-cache/
+*.log
+.DS_Store
+
+# 环境变量（避免提交真实密钥）
+.env
+.env.*
+!.env.example

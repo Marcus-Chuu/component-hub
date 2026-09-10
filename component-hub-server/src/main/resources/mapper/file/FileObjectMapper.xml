@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.file.infrastructure.mapper.FileObjectMapper">
+
+    <select id="nextId" resultType="long">
+        select seq_file_object.nextval from dual
+    </select>
+
+    <insert id="insert">
+        insert into file_object
+            (id, storage_key, original_name, mime_type, size_bytes, sha256, file_type, status, created_by, updated_by)
+        values
+            (#{id}, #{storageKey}, #{originalName}, #{mimeType}, #{sizeBytes}, #{sha256},
+             #{fileType}, #{status}, #{userId}, #{userId})
+    </insert>
+
+    <select id="findDownload" resultType="com.company.componenthub.file.infrastructure.mapper.FileObjectMapper$DownloadRow">
+        select storage_key, original_name, mime_type
+          from file_object
+         where id = #{id} and deleted = 0
+    </select>
+
+    <select id="countImageReferences" resultType="int">
+        select count(*)
+          from component_image
+         where file_id = #{id} and deleted = 0
+    </select>
+
+    <select id="findStorageKey" resultType="java.lang.String">
+        select storage_key
+          from file_object
+         where id = #{id} and deleted = 0
+    </select>
+
+    <update id="markDeleted">
+        update file_object
+           set deleted = 1,
+               status = 'DELETED',
+               updated_by = #{userId},
+               updated_at = systimestamp
+         where id = #{id} and deleted = 0
+    </update>
+</mapper>

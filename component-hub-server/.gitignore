@@ -1,0 +1,25 @@
+# Maven 构建产物
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# 日志
+*.log
+logs/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 本地配置（避免提交真实密钥/口令）
+application-local.yml
+application-local.yaml
+/src/main/resources/application.yml
+/src/main/resources/application-prod.yml

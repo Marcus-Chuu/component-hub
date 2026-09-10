@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.category.infrastructure.mapper.CategoryMapper">
+
+    <sql id="categoryColumns">
+        c.id, c.code, c.name, c.component_type, c.dept_id as department_id,
+        d.name as department_name, c.sort_no, c.enabled, c.visible,
+        c.icon_name, c.remark, c.version_lock,
+        (select count(*) from component item where item.category_id = c.id and item.deleted = 0) as component_count
+    </sql>
+
+    <select id="findTree" resultType="com.company.componenthub.category.dto.CategoryDtos$CategoryItem">
+        select <include refid="categoryColumns"/>
+          from component_category c
+          join sys_department d on d.id = c.dept_id and d.deleted = 0
+         where c.deleted = 0
+        <if test="!admin">
+           and c.dept_id = #{departmentId}
+        </if>
+        <if test="keyword != null and keyword != ''">
+           and upper(c.name) like '%' || upper(#{keyword}) || '%'
+        </if>
+         order by c.component_type, c.sort_no, c.id
+    </select>
+
+    <select id="findById" resultType="com.company.componenthub.category.dto.CategoryDtos$CategoryItem">
+        select <include refid="categoryColumns"/>
+          from component_category c
+          join sys_department d on d.id = c.dept_id and d.deleted = 0
+         where c.id = #{id} and c.deleted = 0
+    </select>
+
+    <select id="nextId" resultType="long">
+        select seq_component_category.nextval from dual
+    </select>
+
+    <insert id="insert">
+        insert into component_category
+            (id, code, name, component_type, dept_id, sort_no, enabled, visible,
+             icon_name, remark, created_by, updated_by)
+        values
+            (#{id}, #{request.code}, #{request.name}, #{componentType}, #{departmentId}, #{sortNo},
+             #{enabled}, #{visible}, #{request.iconName}, #{request.remark}, #{userId}, #{userId})
+    </insert>
+
+    <update id="update">
+        update component_category
+           set code = #{request.code},
+               name = #{request.name},
+               component_type = #{componentType},
+               dept_id = #{departmentId},
+               sort_no = #{sortNo},
+               enabled = #{enabled},
+               visible = #{visible},
+               icon_name = #{request.iconName},
+               remark = #{request.remark},
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where id = #{id}
+           and deleted = 0
+           and version_lock = #{versionLock}
+    </update>
+
+    <select id="findComponents" resultType="com.company.componenthub.category.dto.CategoryDtos$ComponentItem">
+        select id, code, name, version_no, status, updated_at
+          from component
+         where category_id = #{categoryId} and deleted = 0
+        <if test="keyword != null and keyword != ''">
+           and (upper(name) like '%' || upper(#{keyword}) || '%'
+                or upper(code) like '%' || upper(#{keyword}) || '%')
+        </if>
+         order by updated_at desc
+    </select>
+
+    <select id="countEnabledDepartment" resultType="int">
+        select count(*)
+          from sys_department
+         where id = #{departmentId} and status = 'ENABLED' and deleted = 0
+    </select>
+
+    <select id="countComponents" resultType="int">
+        select count(*)
+          from component
+         where category_id = #{categoryId} and deleted = 0
+    </select>
+
+    <update id="delete">
+        update component_category
+           set deleted = 1,
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where id = #{id} and deleted = 0
+    </update>
+</mapper>

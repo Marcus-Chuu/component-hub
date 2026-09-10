@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.repository.infrastructure.mapper.RepositoryMapper">
+
+    <sql id="repositoryColumns">
+        r.id, r.system_id, s.code as system_code, s.name as system_name,
+        s.dept_id as department_id, r.repo_url, r.default_branch,
+        r.path_aliases, r.enabled, r.remark, r.version_lock, r.username,
+        case when r.access_token is not null then 1 else 0 end as has_access_token
+    </sql>
+
+    <select id="findAll" resultType="com.company.componenthub.repository.dto.RepositoryDtos$RepositoryItem">
+        select <include refid="repositoryColumns"/>
+          from system_repository r
+          join biz_system s on s.id = r.system_id and s.deleted = 0
+         where r.deleted = 0
+        <if test="!admin">
+           and s.dept_id = #{departmentId}
+        </if>
+         order by s.sort_no, s.id
+    </select>
+
+    <select id="findEnabled" resultType="com.company.componenthub.repository.dto.RepositoryDtos$RepositoryItem">
+        select <include refid="repositoryColumns"/>
+          from system_repository r
+          join biz_system s on s.id = r.system_id and s.deleted = 0
+         where r.deleted = 0 and r.enabled = 1
+         order by s.sort_no, s.id
+    </select>
+
+    <select id="findBySystemId" resultType="com.company.componenthub.repository.dto.RepositoryDtos$RepositoryItem">
+        select <include refid="repositoryColumns"/>
+          from system_repository r
+          join biz_system s on s.id = r.system_id and s.deleted = 0
+         where r.system_id = #{systemId} and r.deleted = 0
+    </select>
+
+    <select id="findById" resultType="com.company.componenthub.repository.dto.RepositoryDtos$RepositoryItem">
+        select <include refid="repositoryColumns"/>
+          from system_repository r
+          join biz_system s on s.id = r.system_id and s.deleted = 0
+         where r.id = #{id} and r.deleted = 0
+    </select>
+
+    <select id="nextId" resultType="long">
+        select seq_system_repository.nextval from dual
+    </select>
+
+    <insert id="insert">
+        insert into system_repository
+            (id, system_id, repo_url, default_branch, path_aliases, enabled, remark,
+             username, access_token, created_by, updated_by)
+        values
+            (#{id}, #{request.systemId}, #{repoUrl}, #{defaultBranch}, #{request.pathAliases},
+             #{enabled}, #{request.remark}, #{request.username}, #{request.accessToken}, #{userId}, #{userId})
+    </insert>
+
+    <update id="update">
+        update system_repository
+           set system_id = #{request.systemId},
+               repo_url = #{repoUrl},
+               default_branch = #{defaultBranch},
+               path_aliases = #{request.pathAliases},
+               enabled = #{enabled},
+               remark = #{request.remark},
+               username = #{request.username},
+               access_token = case when #{request.accessToken} is null then access_token else #{request.accessToken} end,
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where id = #{id}
+           and deleted = 0
+           and version_lock = #{versionLock}
+    </update>
+
+    <select id="findSystemDepartment" resultType="long">
+        select dept_id
+          from biz_system
+         where id = #{systemId} and status = 'ENABLED' and deleted = 0
+    </select>
+
+    <select id="findCredentials" resultType="com.company.componenthub.repository.dto.RepositoryDtos$Credentials">
+        select username, access_token
+          from system_repository
+         where system_id = #{systemId} and deleted = 0
+    </select>
+</mapper>

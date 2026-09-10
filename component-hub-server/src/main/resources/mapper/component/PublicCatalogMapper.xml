@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.component.infrastructure.mapper.PublicCatalogMapper">
+
+    <sql id="componentSummaryColumns">
+        c.id, c.code, c.name, c.component_type,
+        cat.name as category_name, bs.name as system_name,
+        c.version_no, c.view_count, c.updated_at
+    </sql>
+
+    <sql id="publicComponentFilters">
+        <if test="keyword != null and keyword != ''">
+            and (upper(c.name) like '%' || upper(#{keyword}) || '%'
+                 or upper(c.code) like '%' || upper(#{keyword}) || '%'
+                 or upper(c.search_text) like '%' || upper(#{keyword}) || '%')
+        </if>
+        <if test="componentType != null and componentType != ''">
+            and c.component_type = #{componentType}
+        </if>
+        <if test="systemId != null">
+            and c.system_id = #{systemId}
+        </if>
+        <if test="categoryId != null">
+            and c.category_id = #{categoryId}
+        </if>
+    </sql>
+
+    <select id="findDepartments" resultType="com.company.componenthub.component.dto.CatalogDtos$DepartmentItem">
+        select id, code, name
+          from sys_department
+         where status = 'ENABLED' and deleted = 0
+         order by id
+    </select>
+
+    <select id="findSystems" resultType="com.company.componenthub.component.dto.CatalogDtos$SystemItem">
+        select id, code, name
+          from biz_system
+         where status = 'ENABLED' and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findCategories" resultType="com.company.componenthub.component.dto.CatalogDtos$CategoryItem">
+        select id, code, name, component_type, sort_no
+          from component_category
+         where enabled = 1 and visible = 1 and deleted = 0
+         order by component_type, sort_no, id
+    </select>
+
+    <select id="findComponents" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentSummary">
+        select *
+          from (
+                select paged_rows.*, rownum as rn
+                  from (
+                        select <include refid="componentSummaryColumns"/>
+                          from component c
+                          join component_category cat on cat.id = c.category_id and cat.deleted = 0
+                          join biz_system bs on bs.id = c.system_id and bs.deleted = 0
+                         where c.status = 'PUBLISHED' and c.deleted = 0
+                           <include refid="publicComponentFilters"/>
+                         order by c.updated_at desc, c.id desc
+                       ) paged_rows
+                 where rownum &lt;= #{offset} + #{pageSize}
+               )
+         where rn &gt; #{offset}
+    </select>
+
+    <select id="countComponents" resultType="long">
+        select count(*)
+          from component c
+         where c.status = 'PUBLISHED' and c.deleted = 0
+           <include refid="publicComponentFilters"/>
+    </select>
+
+    <select id="findComponentByCode" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentDetailBase">
+        select c.id, c.code, c.name, c.component_type,
+               cat.name as category_name, bs.name as system_name,
+               dept.name as department_name, c.maintainer_name,
+               c.version_no, c.status, c.summary, c.usage_guide,
+               c.accessibility_guide, c.compatibility_guide,
+               c.view_count, c.updated_at
+          from component c
+          join component_category cat on cat.id = c.category_id and cat.deleted = 0
+          join biz_system bs on bs.id = c.system_id and bs.deleted = 0
+          join sys_department dept on dept.id = c.dept_id and dept.deleted = 0
+         where upper(c.code) = upper(#{code})
+           and c.status = 'PUBLISHED' and c.deleted = 0
+    </select>
+
+    <select id="findProps" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentProp">
+        select id, name, description, data_type, default_value, required, optional_values, version_no, sort_no
+          from component_prop
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findEvents" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentEvent">
+        select id, name, description, callback_params, trigger_timing, return_type, version_no, sort_no
+          from component_event
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findSlots" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentSlot">
+        select id, name, description, slot_props, fallback_content, version_no, sort_no
+          from component_slot
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findMethods" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentMethod">
+        select id, name, description, method_params, return_type, async_flag as async_method, version_no, sort_no
+          from component_method
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findCssVariables" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentCssVariable">
+        select id, name, description, default_value, scope_name, version_no, sort_no
+          from component_css_var
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findDependencies" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentDependency">
+        select id, package_name, version_range, dependency_type, required, description, sort_no
+          from component_dependency
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findExamples" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentExample">
+        select id, title, framework, description, source_code, sort_no
+          from component_example
+         where component_id = #{componentId} and deleted = 0
+         order by sort_no, id
+    </select>
+
+    <select id="findTags" resultType="java.lang.String">
+        select t.name
+          from component_tag t
+          join component_tag_rel r on r.tag_id = t.id and r.deleted = 0
+         where r.component_id = #{componentId} and t.deleted = 0
+         order by t.name
+    </select>
+
+    <select id="findImages" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentImage">
+        select f.id,
+               f.original_name,
+               '/api/public/files/images/' || f.id as url,
+               ci.image_type,
+               ci.sort_no
+          from file_object f
+          join component_image ci on ci.file_id = f.id and ci.deleted = 0
+         where ci.component_id = #{componentId} and f.deleted = 0
+         order by ci.sort_no, ci.id
+    </select>
+
+    <select id="countAllComponents" resultType="long">
+        select count(*) from component where deleted = 0
+    </select>
+
+    <select id="countPublishedComponents" resultType="long">
+        select count(*) from component where status = 'PUBLISHED' and deleted = 0
+    </select>
+
+    <select id="countEnabledSystems" resultType="long">
+        select count(*) from biz_system where status = 'ENABLED' and deleted = 0
+    </select>
+
+    <select id="sumPublishedViews" resultType="long">
+        select nvl(sum(view_count), 0)
+          from component
+         where status = 'PUBLISHED' and deleted = 0
+    </select>
+
+    <select id="findTopCoverage" resultType="com.company.componenthub.component.dto.HomeDtos$SystemCoverage">
+        select *
+          from (
+                select bs.id as system_id,
+                       bs.code as system_code,
+                       bs.name as system_name,
+                       count(c.id) as component_count
+                  from biz_system bs
+                  left join component c on c.system_id = bs.id and c.status = 'PUBLISHED' and c.deleted = 0
+                 where bs.status = 'ENABLED' and bs.deleted = 0
+                 group by bs.id, bs.code, bs.name, bs.sort_no
+                 order by count(c.id) desc, bs.sort_no
+               )
+         where rownum &lt;= 3
+    </select>
+
+    <select id="findRecent" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentSummary">
+        select *
+          from (
+                select <include refid="componentSummaryColumns"/>
+                  from component c
+                  join component_category cat on cat.id = c.category_id and cat.deleted = 0
+                  join biz_system bs on bs.id = c.system_id and bs.deleted = 0
+                 where c.status = 'PUBLISHED' and c.deleted = 0
+                 order by c.updated_at desc, c.id desc
+               )
+         where rownum &lt;= #{limit}
+    </select>
+
+    <select id="findHot" resultType="com.company.componenthub.component.dto.CatalogDtos$ComponentSummary">
+        select *
+          from (
+                select <include refid="componentSummaryColumns"/>
+                  from component c
+                  join component_category cat on cat.id = c.category_id and cat.deleted = 0
+                  join biz_system bs on bs.id = c.system_id and bs.deleted = 0
+                 where c.status = 'PUBLISHED' and c.deleted = 0
+                 order by c.view_count desc, c.updated_at desc
+               )
+         where rownum &lt;= #{limit}
+    </select>
+
+    <update id="incrementViewCount">
+        update component
+           set view_count = view_count + 1
+         where id = #{id} and status = 'PUBLISHED' and deleted = 0
+    </update>
+
+    <update id="incrementDailyView">
+        merge into component_view_daily target
+        using (select #{id} as component_id, trunc(sysdate) as stat_date from dual) source
+           on (target.component_id = source.component_id and target.stat_date = source.stat_date)
+        when matched then
+            update set target.view_count = target.view_count + 1,
+                       target.updated_at = systimestamp
+        when not matched then
+            insert (id, component_id, stat_date, view_count)
+            values (seq_component_view_daily.nextval, source.component_id, source.stat_date, 1)
+    </update>
+</mapper>

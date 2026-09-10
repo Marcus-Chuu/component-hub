@@ -1,0 +1,279 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.component.infrastructure.mapper.AdminComponentMapper">
+
+    <select id="nextComponentId" resultType="java.lang.Long">
+        select seq_component.nextval from dual
+    </select>
+
+    <select id="findList" resultType="com.company.componenthub.component.dto.AdminComponentDtos$ListItem">
+        select c.id,
+               c.code,
+               c.name,
+               c.component_type as componentType,
+               cat.name as categoryName,
+               s.name as systemName,
+               d.name as departmentName,
+               c.version_no as versionNo,
+               c.status,
+               c.version_lock as versionLock,
+               c.updated_at as updatedAt
+          from component c
+          left join component_category cat on cat.id = c.category_id and cat.deleted = 0
+          left join biz_system s on s.id = c.system_id and s.deleted = 0
+          join sys_department d on d.id = c.dept_id and d.deleted = 0
+         where c.deleted = 0
+        <if test="!admin">
+           and c.dept_id = #{departmentId}
+        </if>
+        <if test="keyword != null and keyword != ''">
+           and (upper(c.name) like '%' || #{keyword} || '%' or upper(c.code) like '%' || #{keyword} || '%')
+        </if>
+        <if test="status != null and status != ''">
+           and c.status = #{status}
+        </if>
+         order by c.updated_at desc, c.id desc
+    </select>
+
+    <select id="findComponent" resultType="com.company.componenthub.component.infrastructure.mapper.AdminComponentMapper$ComponentRow">
+        select id,
+               code,
+               name,
+               component_type as componentType,
+               category_id as categoryId,
+               system_id as systemId,
+               dept_id as departmentId,
+               maintainer_name as maintainerName,
+               version_no as versionNo,
+               status,
+               summary,
+               usage_guide as usageGuide,
+               accessibility_guide as accessibilityGuide,
+               compatibility_guide as compatibilityGuide,
+               version_lock as versionLock
+          from component
+         where id = #{id} and deleted = 0
+    </select>
+
+    <insert id="insertComponent">
+        insert into component
+            (id, code, name, component_type, category_id, system_id, dept_id, maintainer_name, version_no,
+             status, summary, usage_guide, accessibility_guide, compatibility_guide, search_text,
+             created_by, updated_by)
+        values
+            (#{id}, #{info.code}, #{info.name}, #{info.componentType}, #{info.categoryId}, #{info.systemId},
+             #{info.departmentId}, #{info.maintainerName}, #{info.versionNo}, 'DRAFT', #{info.summary},
+             #{info.usageGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{info.accessibilityGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{info.compatibilityGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{searchText}, #{userId}, #{userId})
+    </insert>
+
+    <update id="updateComponent">
+        update component
+           set code = #{info.code},
+               name = #{info.name},
+               component_type = #{info.componentType},
+               category_id = #{info.categoryId},
+               system_id = #{info.systemId},
+               dept_id = #{info.departmentId},
+               maintainer_name = #{info.maintainerName},
+               version_no = #{info.versionNo},
+               summary = #{info.summary},
+               usage_guide = #{info.usageGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+               accessibility_guide = #{info.accessibilityGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+               compatibility_guide = #{info.compatibilityGuide, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+               search_text = #{searchText},
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where id = #{id} and deleted = 0 and version_lock = #{versionLock}
+    </update>
+
+    <update id="publish">
+        update component
+           set status = 'PUBLISHED',
+               published_at = nvl(published_at, systimestamp),
+               updated_by = #{userId},
+               updated_at = systimestamp,
+               version_lock = version_lock + 1
+         where id = #{id} and deleted = 0 and version_lock = #{versionLock}
+    </update>
+
+    <update id="logicalDelete">
+        update component
+           set deleted = 1, updated_by = #{userId}, updated_at = systimestamp
+         where id = #{id} and deleted = 0
+    </update>
+
+    <select id="findTags" resultType="java.lang.String">
+        select t.name
+          from component_tag t
+          join component_tag_rel r on r.tag_id = t.id and r.deleted = 0
+         where r.component_id = #{componentId} and t.deleted = 0
+         order by t.name
+    </select>
+
+    <select id="findProps" resultType="com.company.componenthub.component.dto.AdminComponentDtos$PropItem">
+        select id, name, description, data_type as dataType, default_value as defaultValue,
+               required, optional_values as optionalValues, version_no as versionNo, sort_no as sortNo
+          from component_prop where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findEvents" resultType="com.company.componenthub.component.dto.AdminComponentDtos$EventItem">
+        select id, name, description, callback_params as callbackParams, trigger_timing as triggerTiming,
+               return_type as returnType, version_no as versionNo, sort_no as sortNo
+          from component_event where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findSlots" resultType="com.company.componenthub.component.dto.AdminComponentDtos$SlotItem">
+        select id, name, description, slot_props as slotProps, fallback_content as fallbackContent,
+               version_no as versionNo, sort_no as sortNo
+          from component_slot where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findMethods" resultType="com.company.componenthub.component.dto.AdminComponentDtos$MethodItem">
+        select id, name, description, method_params as methodParams, return_type as returnType,
+               async_flag as asyncMethod, version_no as versionNo, sort_no as sortNo
+          from component_method where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findCssVariables" resultType="com.company.componenthub.component.dto.AdminComponentDtos$CssVariableItem">
+        select id, name, description, default_value as defaultValue, scope_name as scopeName,
+               version_no as versionNo, sort_no as sortNo
+          from component_css_var where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findDependencies" resultType="com.company.componenthub.component.dto.AdminComponentDtos$DependencyItem">
+        select id, package_name as packageName, version_range as versionRange,
+               dependency_type as dependencyType, required, description, sort_no as sortNo
+          from component_dependency where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findExamples" resultType="com.company.componenthub.component.dto.AdminComponentDtos$ExampleItem">
+        select id, title, framework, description, source_code as sourceCode, sort_no as sortNo
+          from component_example where component_id = #{componentId} and deleted = 0 order by sort_no, id
+    </select>
+
+    <select id="findImages" resultType="com.company.componenthub.component.dto.AdminComponentDtos$ImageItem">
+        select f.id,
+               f.original_name as originalName,
+               '/api/public/files/images/' || to_char(f.id) as url,
+               ci.image_type as imageType,
+               ci.sort_no as sortNo
+          from file_object f
+          join component_image ci on ci.file_id = f.id and ci.deleted = 0
+         where ci.component_id = #{componentId} and f.deleted = 0
+         order by ci.sort_no, ci.id
+    </select>
+
+    <delete id="deleteChildren">
+        begin
+            delete from component_prop where component_id = #{componentId};
+            delete from component_event where component_id = #{componentId};
+            delete from component_slot where component_id = #{componentId};
+            delete from component_method where component_id = #{componentId};
+            delete from component_css_var where component_id = #{componentId};
+            delete from component_dependency where component_id = #{componentId};
+            delete from component_example where component_id = #{componentId};
+            delete from component_tag_rel where component_id = #{componentId};
+            delete from component_image where component_id = #{componentId};
+        end;
+    </delete>
+
+    <insert id="insertProp">
+        insert into component_prop
+            (id, component_id, name, description, data_type, default_value, required, optional_values,
+             version_no, sort_no, created_by, updated_by)
+        values
+            (seq_component_prop.nextval, #{componentId}, #{item.name}, #{item.description}, #{item.dataType},
+             #{item.defaultValue}, #{item.required}, #{item.optionalValues}, #{item.versionNo}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertEvent">
+        insert into component_event
+            (id, component_id, name, description, callback_params, trigger_timing, return_type, version_no,
+             sort_no, created_by, updated_by)
+        values
+            (seq_component_event.nextval, #{componentId}, #{item.name}, #{item.description}, #{item.callbackParams},
+             #{item.triggerTiming}, #{item.returnType}, #{item.versionNo}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertSlot">
+        insert into component_slot
+            (id, component_id, name, description, slot_props, fallback_content, version_no, sort_no, created_by, updated_by)
+        values
+            (seq_component_slot.nextval, #{componentId}, #{item.name}, #{item.description}, #{item.slotProps},
+             #{item.fallbackContent}, #{item.versionNo}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertMethod">
+        insert into component_method
+            (id, component_id, name, description, method_params, return_type, async_flag, version_no,
+             sort_no, created_by, updated_by)
+        values
+            (seq_component_method.nextval, #{componentId}, #{item.name}, #{item.description}, #{item.methodParams},
+             #{item.returnType}, #{item.asyncMethod}, #{item.versionNo}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertCssVariable">
+        insert into component_css_var
+            (id, component_id, name, description, default_value, scope_name, version_no, sort_no, created_by, updated_by)
+        values
+            (seq_component_css_var.nextval, #{componentId}, #{item.name}, #{item.description}, #{item.defaultValue},
+             #{item.scopeName}, #{item.versionNo}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertDependency">
+        insert into component_dependency
+            (id, component_id, package_name, version_range, dependency_type, required, description,
+             sort_no, created_by, updated_by)
+        values
+            (seq_component_dependency.nextval, #{componentId}, #{item.packageName}, #{item.versionRange},
+             #{dependencyType}, #{item.required}, #{item.description}, #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <insert id="insertExample">
+        insert into component_example
+            (id, component_id, title, framework, description, source_code, sort_no, created_by, updated_by)
+        values
+            (seq_component_example.nextval, #{componentId}, #{item.title}, #{framework}, #{item.description},
+             #{item.sourceCode, jdbcType=CLOB, typeHandler=com.company.componenthub.common.persistence.StringClobTypeHandler},
+             #{sortNo}, #{userId}, #{userId})
+    </insert>
+
+    <update id="mergeTag">
+        merge into component_tag t
+        using (select #{name} as name from dual) s
+           on (upper(t.name) = upper(s.name) and t.deleted = 0)
+         when not matched then
+              insert (id, name, created_by, updated_by)
+              values (seq_component_tag.nextval, s.name, #{userId}, #{userId})
+    </update>
+
+    <insert id="insertTagRelation">
+        insert into component_tag_rel (id, component_id, tag_id, created_by, updated_by)
+        select seq_component_tag_rel.nextval, #{componentId}, id, #{userId}, #{userId}
+          from component_tag
+         where upper(name) = upper(#{tagName}) and deleted = 0
+    </insert>
+
+    <insert id="insertImage">
+        insert into component_image (id, component_id, file_id, image_type, sort_no, created_by, updated_by)
+        select seq_component_image.nextval, #{componentId}, id, #{imageType}, #{sortNo}, #{userId}, #{userId}
+          from file_object
+         where id = #{fileId} and file_type = 'IMAGE' and status = 'ACTIVE' and deleted = 0
+    </insert>
+
+    <select id="countEnabledSystem" resultType="int">
+        select count(*) from biz_system
+         where id = #{systemId} and dept_id = #{departmentId} and status = 'ENABLED' and deleted = 0
+    </select>
+
+    <select id="countEnabledCategory" resultType="int">
+        select count(*) from component_category
+         where id = #{categoryId} and dept_id = #{departmentId} and component_type = #{componentType}
+           and enabled = 1 and deleted = 0
+    </select>
+</mapper>

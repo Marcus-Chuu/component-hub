@@ -1,0 +1,283 @@
+package com.company.componenthub.ai.application;
+
+import com.company.componenthub.component.dto.CatalogDtos;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class PreviewVendorBundlerTest {
+    /**
+     * description : 构造预览包
+     *
+     * @param files 源码包
+     * @return 预览包
+     */
+    private static CatalogDtos.ComponentPreview preview(Map<String, String> files) {
+        return new CatalogDtos.ComponentPreview("src/Widget.vue",
+                new LinkedHashMap<>(files), "内容", List.of());
+    }
+
+    /**
+     * description : 构造带 node_modules 的仓库目录
+     *
+     * @param root 仓库目录
+     * @param shim 打包器入口相对路径
+     * @throws IOException 写入失败
+     */
+    private static void prepareRepository(Path root, String shim) throws IOException {
+        Files.createDirectories(root.resolve("node_modules/.bin"));
+        Path executable = root.resolve(shim);
+        Files.writeString(executable, "stub", StandardCharsets.UTF_8);
+    }
+
+    /**
+     * description : 打包器入口相对路径
+     *
+     * @return 相对路径
+     */
+    private static String shimName() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win")
+                ? "node_modules/.bin/esbuild.cmd" : "node_modules/.bin/esbuild";
+    }
+
+    /**
+     * description : 构造配置
+     *
+     * @return 配置
+     */
+    private static PreviewBundleProperties properties() {
+        PreviewBundleProperties properties = new PreviewBundleProperties();
+        properties.setTimeout(Duration.ofSeconds(30));
+        return properties;
+    }
+
+    /**
+     * description : 构造打包器
+     *
+     * @param properties 配置
+     * @param runner 命令执行器
+     * @return 打包器
+     */
+    private static PreviewVendorBundler bundler(PreviewBundleProperties properties, PreviewCommandRunner runner) {
+        return new PreviewVendorBundler(properties, runner, new PreviewDependencyInstaller(properties, runner));
+    }
+
+    /**
+     * description : 从命令里取出产物路径并写出打包结果
+     *
+     * @param command 打包命令
+     * @param content 产物内容
+     * @throws IOException 写入失败
+     */
+    private static void writeBundle(List<String> command, String content) throws IOException {
+        Path output = Path.of(command.stream().filter(item -> item.startsWith("--outfile=")).findFirst()
+                .orElseThrow().substring("--outfile=".length()));
+        Files.writeString(output, content, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void buildsVendorKeyTheRuntimeLooksUp() {
+        assertThat(PreviewVendorBundler.vendorKey("lodash-es")).isEqualTo("__preview_vendor__/lodash-es.mjs");
+        assertThat(PreviewVendorBundler.vendorKey("@company/ui")).isEqualTo("__preview_vendor__/~acompany~sui.mjs");
+        assertThat(PreviewVendorBundler.vendorKey("lodash-es/debounce")).isEqualTo("__preview_vendor__/lodash-es~sdebounce.mjs");
+        assertThat(PreviewVendorBundler.vendorKey("weird~name")).isEqualTo("__preview_vendor__/weird~~name.mjs");
+    }
+
+    @Test
+    void collectsOnlyRuntimeEnterpriseDependencies() {
+        LinkedHashMap<String, String> sources = new LinkedHashMap<>();
+        sources.put("src/Widget.vue", """
+                <script setup>
+                import type { Ref } from 'types-only'
+                import { debounce } from 'lodash-es'
+                import { createPinia } from 'pinia'
+                import { computed } from 'vue'
+                import 'element-plus/dist/index.css'
+                import './index.scss'
+                </script>
+                """);
+        sources.put("src/use.ts", "import { helper } from '@company/utils';\n");
+
+        // 预览包的 Map 顺序不保证，打包顺序按名称排序，保证多次解析结果一致
+        assertThat(PreviewVendorBundler.collectSpecifiers(preview(sources)))
+                .containsExactly("@company/utils", "lodash-es", "pinia");
+    }
+
+    @Test
+    void warnsWhenDependenciesAreMissingAndAutoInstallIsOff(@TempDir Path root) {
+        PreviewBundleProperties properties = properties();
+        properties.setInstallDependencies(false);
+
+        var result = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> 0)
+                .enrich(preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>")), root);
+
+        assertThat(result.files()).hasSize(1);
+        assertThat(result.warnings()).anyMatch(item -> item.contains("已关闭自动安装"));
+    }
+
+    @Test
+    void reportsInstallFailureAndKeepsStubs(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("package.json"), "{\"name\":\"demo\"}", StandardCharsets.UTF_8);
+
+        var result = bundler(properties(), (command, work, stdin, stdout, stderr, timeout) -> {
+            Files.writeString(stderr, "npm ERR! network timeout", StandardCharsets.UTF_8);
+            return 1;
+        }).enrich(preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>")), root);
+
+        assertThat(result.files()).hasSize(1);
+        assertThat(result.warnings()).anyMatch(item -> item.contains("仓库依赖安装失败") && item.contains("network timeout"));
+    }
+
+    @Test
+    void reportsMissingBundlerExecutable(@TempDir Path root) throws IOException {
+        Files.createDirectories(root.resolve("node_modules"));
+
+        var result = bundler(properties(), (command, work, stdin, stdout, stderr, timeout) -> 0)
+                .enrich(preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>")), root);
+
+        assertThat(result.files()).hasSize(1);
+        assertThat(result.warnings()).anyMatch(item -> item.contains("未找到预览打包器"));
+    }
+
+    @Test
+    void mergesBundleOutputIntoThePreviewPackage(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        List<List<String>> invocations = new ArrayList<>();
+        PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
+            invocations.add(command);
+            Files.writeString(stdout, "", StandardCharsets.UTF_8);
+            Files.writeString(stderr, "", StandardCharsets.UTF_8);
+            writeBundle(command, "export const debounce = (value) => value\n");
+            return 0;
+        };
+
+        var result = bundler(properties(), runner).enrich(
+                preview(Map.of("src/Widget.vue", "<script>import { debounce } from 'lodash-es'</script>")), root);
+
+        assertThat(result.files()).containsKey("__preview_vendor__/lodash-es.mjs");
+        assertThat(result.files().get("__preview_vendor__/lodash-es.mjs")).contains("export const debounce");
+        assertThat(result.files()).containsKey("src/Widget.vue");
+        assertThat(result.warnings()).isEmpty();
+
+        List<String> command = invocations.getFirst();
+        assertThat(command).contains("--bundle", "--format=esm", "--platform=browser", "--minify");
+        assertThat(command).contains("--external:vue", "--external:element-plus");
+        assertThat(String.join(" ", command)).contains("--sourcefile=lodash-es");
+    }
+
+    @Test
+    void fallsBackToStubWhenBundlingFailsOrExceedsLimits(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewCommandRunner failing = (command, work, stdin, stdout, stderr, timeout) -> {
+            Files.writeString(stderr, "Could not resolve \"broken-pkg\"", StandardCharsets.UTF_8);
+            return 1;
+        };
+
+        var failed = bundler(properties(), failing).enrich(
+                preview(Map.of("src/Widget.vue", "<script>import x from 'broken-pkg'</script>")), root);
+        assertThat(failed.files()).hasSize(1);
+        assertThat(failed.warnings()).anyMatch(item -> item.contains("broken-pkg") && item.contains("打包失败"));
+
+        PreviewCommandRunner oversized = (command, work, stdin, stdout, stderr, timeout) -> {
+            writeBundle(command, "x".repeat(800 * 1024));
+            return 0;
+        };
+        PreviewBundleProperties properties = properties();
+        properties.setMaxSpecifierBytes(100 * 1024);
+        var tooBig = bundler(properties, oversized).enrich(
+                preview(Map.of("src/Widget.vue", "<script>import x from 'huge-pkg'</script>")), root);
+        assertThat(tooBig.files()).hasSize(1);
+        assertThat(tooBig.warnings()).anyMatch(item -> item.contains("huge-pkg") && item.contains("超过单个依赖上限"));
+    }
+
+    @Test
+    void stopsAtConfiguredSpecifierCount(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
+            writeBundle(command, "export default 1\n");
+            return 0;
+        };
+        PreviewBundleProperties properties = properties();
+        properties.setMaxSpecifiers(1);
+        var result = bundler(properties, runner).enrich(preview(Map.of(
+                "src/Widget.vue", "<script>import a from 'pkg-a'; import b from 'pkg-b'</script>")), root);
+
+        assertThat(result.files().keySet().stream().filter(key -> key.startsWith("__preview_vendor__"))).hasSize(1);
+        assertThat(result.warnings()).anyMatch(item -> item.contains("最多打包 1 个第三方依赖") && item.contains("pkg-b"));
+    }
+
+    @Test
+    void rewritesSandboxWarningsAfterBundling(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
+            writeBundle(command, "export default 1\n");
+            return command.stream().anyMatch(item -> item.contains("resolvable")) ? 0 : 1;
+        };
+        LinkedHashMap<String, String> sources = new LinkedHashMap<>();
+        sources.put("src/Widget.vue", "<script>import a from 'resolvable'; import b from 'broken'</script>");
+        var assembled = preview(sources);
+        var withSandboxWarning = new CatalogDtos.ComponentPreview(assembled.entryFile(), assembled.files(),
+                assembled.defaultSlot(), List.of(PreviewAssembler.SANDBOX_WARNING_PREFIX + "broken、resolvable"));
+
+        var result = bundler(properties(), runner).enrich(withSandboxWarning, root);
+
+        assertThat(result.files()).containsKey(PreviewVendorBundler.vendorKey("resolvable"));
+        // 提示里只保留确实没打包成功的依赖
+        assertThat(result.warnings()).anyMatch(item -> item.startsWith(PreviewAssembler.SANDBOX_WARNING_PREFIX)
+                && item.contains("broken") && !item.contains("resolvable"));
+    }
+
+    @Test
+    void keepsSandboxWarningWhenNothingWasBundled(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewCommandRunner failing = (command, work, stdin, stdout, stderr, timeout) -> 1;
+        var assembled = preview(Map.of("src/Widget.vue", "<script>import b from 'broken'</script>"));
+        var withSandboxWarning = new CatalogDtos.ComponentPreview(assembled.entryFile(), assembled.files(),
+                assembled.defaultSlot(), List.of(PreviewAssembler.SANDBOX_WARNING_PREFIX + "broken"));
+
+        var result = bundler(properties(), failing).enrich(withSandboxWarning, root);
+
+        assertThat(result.warnings()).anyMatch(item -> item.startsWith(PreviewAssembler.SANDBOX_WARNING_PREFIX));
+    }
+
+    @Test
+    void doesNothingWhenDisabled(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewBundleProperties properties = properties();
+        properties.setEnabled(false);
+        var original = preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>"));
+
+        var result = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> 0).enrich(original, root);
+
+        assertThat(result).isSameAs(original);
+    }
+
+    @Test
+    void bundlesARealPackageWithTheRepositoryToolchain() throws IOException {
+        Path repository = Path.of("..", "component-hub-web").toAbsolutePath().normalize();
+        Path executable = repository.resolve(shimName());
+        assumeTrue(Files.isRegularFile(executable), "本机没有可用的 esbuild，跳过真实打包校验");
+        assumeTrue(Files.isDirectory(repository.resolve("node_modules/axios")), "本机没有 axios 依赖，跳过真实打包校验");
+
+        var result = bundler(properties(), new ProcessPreviewCommandRunner()).enrich(
+                preview(Map.of("src/Widget.vue", "<script>import axios from 'axios'</script>")), repository);
+
+        String bundle = result.files().get(PreviewVendorBundler.vendorKey("axios"));
+        assertThat(bundle).isNotNull();
+        assertThat(bundle).contains("export");
+        assertThat(bundle.length()).isGreaterThan(1024);
+        assertThat(result.warnings()).isEmpty();
+    }
+}

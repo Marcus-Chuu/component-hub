@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.system.infrastructure.mapper.AdminSystemMapper">
+
+    <select id="findOptions" resultType="com.company.componenthub.system.dto.SystemDtos$SystemItem">
+        select s.id, s.code, s.name,
+               s.dept_id as department_id,
+               d.name as department_name
+          from biz_system s
+          join sys_department d on d.id = s.dept_id and d.deleted = 0
+         where s.deleted = 0
+           and s.status = 'ENABLED'
+        <if test="!admin">
+           and s.dept_id = #{departmentId}
+        </if>
+         order by d.id, s.sort_no, s.id
+    </select>
+</mapper>

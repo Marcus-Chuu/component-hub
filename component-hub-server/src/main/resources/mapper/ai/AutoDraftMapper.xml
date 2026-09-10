@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.ai.infrastructure.mapper.AutoDraftMapper">
+
+    <select id="findComponentId" resultType="long">
+        select id
+          from component
+         where upper(code) = upper(#{code}) and deleted = 0
+    </select>
+
+    <select id="findLastSuccessCommit" resultType="java.lang.String">
+        select commit_id
+          from (
+                select commit_id
+                  from auto_draft_log
+                 where system_id = #{systemId} and status = 'SUCCESS'
+                 order by id desc
+               )
+         where rownum = 1
+    </select>
+
+    <insert id="insertLog">
+        insert into auto_draft_log
+            (id, system_id, commit_id, status, component_count, error_message, created_by, updated_by)
+        values
+            (seq_auto_draft_log.nextval, #{systemId}, #{commitId}, #{status}, #{componentCount},
+             #{errorMessage}, #{userId}, #{userId})
+    </insert>
+</mapper>
