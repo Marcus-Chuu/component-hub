@@ -1,7 +1,10 @@
 package com.company.componenthub.ai.infrastructure.mapper;
 
+import com.company.componenthub.ai.dto.AutoDraftDtos;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
 
 /**
  * description : 自动草稿任务所需的数据访问接口
@@ -18,6 +21,14 @@ public interface AutoDraftMapper {
     Long findComponentId(@Param("code") String code);
 
     /**
+     * description : 按组件编码查询现有版本号，用于在库里版本基础上递增
+     *
+     * @param code 组件编码
+     * @return 版本号
+     */
+    String findVersionByCode(@Param("code") String code);
+
+    /**
      * description : 查询系统最近一次成功扫描的提交号
      *
      * @param systemId 系统主键
@@ -32,6 +43,7 @@ public interface AutoDraftMapper {
      * @param commitId Git 提交号
      * @param status 执行状态
      * @param componentCount 生成组件数量
+     * @param skippedCount 被判定为非组件文件而跳过的数量
      * @param errorMessage 错误摘要
      * @param userId 系统操作用户
      * @return 受影响行数
@@ -40,6 +52,27 @@ public interface AutoDraftMapper {
                   @Param("commitId") String commitId,
                   @Param("status") String status,
                   @Param("componentCount") int componentCount,
+                  @Param("skippedCount") int skippedCount,
                   @Param("errorMessage") String errorMessage,
                   @Param("userId") Long userId);
+
+    /**
+     * description : 统计扫描日志条数
+     *
+     * @param departmentId 部门主键，null 表示不限制（管理员）
+     * @return 日志条数
+     */
+    long countLogs(@Param("departmentId") Long departmentId);
+
+    /**
+     * description : 分页查询扫描日志
+     *
+     * @param departmentId 部门主键，null 表示不限制（管理员）
+     * @param offset 起始行号
+     * @param pageSize 每页条数
+     * @return 日志列表
+     */
+    List<AutoDraftDtos.LogItem> findLogs(@Param("departmentId") Long departmentId,
+                                         @Param("offset") int offset,
+                                         @Param("pageSize") int pageSize);
 }

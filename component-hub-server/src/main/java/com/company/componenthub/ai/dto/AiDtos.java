@@ -202,12 +202,24 @@ public final class AiDtos {
                                  List<PropDraft> props, List<EventDraft> events, List<SlotDraft> slots,
                                  List<MethodDraft> methods, List<CssVariableDraft> cssVariables,
                                  List<DependencyDraft> dependencies, List<ExampleDraft> examples,
-                                 CatalogDtos.ComponentPreview preview) {
+                                 CatalogDtos.ComponentPreview preview, String categoryName) {
         public ComponentDraft(String name, String code, String componentType, String summary, String usageGuide,
                               List<String> tags, List<PropDraft> props, List<EventDraft> events,
                               List<ExampleDraft> examples) {
             this(name, code, componentType, summary, usageGuide, "", "", tags, props, events,
-                    List.of(), List.of(), List.of(), List.of(), examples, null);
+                    List.of(), List.of(), List.of(), List.of(), examples, null, null);
+        }
+
+        /**
+         * description : 替换组件编码，其余字段保持不变
+         *
+         * @param newCode 新编码
+         * @return 新草稿
+         */
+        public ComponentDraft withCode(String newCode) {
+            return new ComponentDraft(name, newCode, componentType, summary, usageGuide, accessibilityGuide,
+                    compatibilityGuide, tags, props, events, slots, methods, cssVariables, dependencies, examples,
+                    preview, categoryName);
         }
     }
 

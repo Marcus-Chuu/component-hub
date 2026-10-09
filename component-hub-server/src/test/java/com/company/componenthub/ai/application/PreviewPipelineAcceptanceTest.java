@@ -139,9 +139,11 @@ class PreviewPipelineAcceptanceTest {
         assumeTrue(Files.isRegularFile(esbuild), "本机没有可用的 esbuild，跳过真实打包校验");
 
         PreviewBundleProperties properties = new PreviewBundleProperties();
+        properties.setTrustedBuildEnvironment(true);
+        properties.setInstallDependencies(false);
         properties.setTimeout(Duration.ofSeconds(60));
         properties.setExecutable(esbuild.toString());
-        PreviewCommandRunner runner = new ProcessPreviewCommandRunner();
+        PreviewCommandRunner runner = new ProcessPreviewCommandRunner(properties);
         var bundler = new PreviewVendorBundler(properties, runner, new PreviewDependencyInstaller(properties, runner));
 
         var preview = assemblePreview();

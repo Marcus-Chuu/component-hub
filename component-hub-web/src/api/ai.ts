@@ -2,7 +2,7 @@ import { http, authToken, type ApiResponse } from './http'
 import type { ComponentPreview } from './catalog'
 
 export interface AiDraft {
-  name: string; code: string; componentType: string; summary: string; usageGuide: string; accessibilityGuide: string; compatibilityGuide: string; tags: string[]
+  name: string; code: string; componentType: string; categoryName?: string; summary: string; usageGuide: string; accessibilityGuide: string; compatibilityGuide: string; tags: string[]
   props: Array<{ name: string; description: string; dataType: string; defaultValue: string; required: boolean; optionalValues: string; versionNo: string; sortNo: number }>
   events: Array<{ name: string; description: string; callbackParams: string; triggerTiming: string; returnType: string; versionNo: string; sortNo: number }>
   slots: Array<{ name: string; description: string; slotProps: string; fallbackContent: string; versionNo: string; sortNo: number }>
@@ -19,6 +19,16 @@ export interface AiConfig { models: Array<{ code: string; name: string }>; defau
 export const aiApi = {
   async config() { return (await http.get<ApiResponse<AiConfig>>('/admin/ai/tasks/config')).data.data },
   async createRepository(payload: { systemId: number; componentType: string; modelName: string; branch: string; entryPath: string; guidance?: string }) { return (await http.post<ApiResponse<{ taskId: number }>>('/admin/ai/tasks/repository', payload)).data.data },
+  async createRepositoryUpload(payload: { systemId: number; componentType: string; modelName: string; branch: string; guidance?: string; file: File }) {
+    const form = new FormData()
+    form.append('systemId', String(payload.systemId))
+    form.append('componentType', payload.componentType)
+    form.append('modelName', payload.modelName)
+    form.append('branch', payload.branch)
+    if (payload.guidance) form.append('guidance', payload.guidance)
+    form.append('file', payload.file)
+    return (await http.post<ApiResponse<{ taskId: number }>>('/admin/ai/tasks/repository/upload', form, { timeout: 30000 })).data.data
+  },
   async createFile(payload: { systemId?: number; componentType: string; modelName: string; guidance?: string; file: File }) {
     const form = new FormData(); if (payload.systemId) form.append('systemId', String(payload.systemId)); form.append('componentType', payload.componentType); form.append('modelName', payload.modelName); if (payload.guidance) form.append('guidance', payload.guidance); form.append('file', payload.file)
     return (await http.post<ApiResponse<{ taskId: number }>>('/admin/ai/tasks/file', form, { timeout: 30000 })).data.data

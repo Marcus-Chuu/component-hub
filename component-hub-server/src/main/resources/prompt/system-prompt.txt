@@ -5,6 +5,7 @@
 - name：组件显示名（中文，如「按钮」）
 - code：组件英文标识符（PascalCase，如 Button；作为 URL 唯一编码，仅用字母数字）
 - componentType：组件类型，只能是 "BASE"（基础组件）或 "BUSINESS"（业务组件）
+- categoryName：组件分类名称，必须从引导说明给出的「可选组件分类」里原样选择一个；没有可选分类或无法判断时用空字符串
 - summary：一句话概述组件解决的问题与适用场景
 - usageGuide：安装、引入、使用步骤与注意事项
 - accessibilityGuide：无障碍说明（键盘操作、焦点管理、ARIA 属性、读屏行为）

@@ -13,14 +13,16 @@ import {
   IconTrash,
   IconUpload,
 } from '@tabler/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, type AdminSystemItem, type CategoryItem, type ComponentDraft } from '../../api/admin'
 import { authApi, type DepartmentItem } from '../../api/auth'
 import { useComponentDraftStore } from '../../stores/componentDraft'
 import { useUserStore } from '../../stores/user'
+import { matchCategoryId } from '../../utils/categoryMatch'
 
 const route = useRoute(); const router = useRouter(); const user = useUserStore(); const draftStore = useComponentDraftStore()
 const saving = ref(false); const saved = ref(true); const componentId = ref<number | null>(null); const status = ref('DRAFT')
+const removing = ref(false)
 const systems = ref<AdminSystemItem[]>([]); const categories = ref<CategoryItem[]>([]); const departments = ref<DepartmentItem[]>([])
 const images = ref<Array<{ id: number; originalName: string; url: string }>>([])
 const activeApiSection = ref<'attributes' | 'events' | 'slots' | 'methods' | 'cssVariables' | 'dependencies'>('attributes')
@@ -54,6 +56,8 @@ async function load() {
     Object.assign(form.basicInfo, detail.basicInfo); form.props.splice(0, form.props.length, ...detail.props); form.events.splice(0, form.events.length, ...detail.events); form.slots.splice(0, form.slots.length, ...detail.slots); form.methods.splice(0, form.methods.length, ...detail.methods); form.cssVariables.splice(0, form.cssVariables.length, ...detail.cssVariables); form.dependencies.splice(0, form.dependencies.length, ...detail.dependencies); form.examples.splice(0, form.examples.length, ...detail.examples); form.imageIds = detail.images.map((item) => item.id); form.versionLock = detail.versionLock; form.preview = detail.preview; images.value = detail.images
   } else if (draftStore.aiDraft) {
     const ai = draftStore.aiDraft; Object.assign(form.basicInfo, { name: ai.name, code: ai.code, componentType: ai.componentType, summary: ai.summary, usageGuide: ai.usageGuide, accessibilityGuide: ai.accessibilityGuide || '', compatibilityGuide: ai.compatibilityGuide || '', tags: ai.tags }); form.props.splice(0, form.props.length, ...ai.props); form.events.splice(0, form.events.length, ...ai.events); form.slots.splice(0, form.slots.length, ...(ai.slots || [])); form.methods.splice(0, form.methods.length, ...(ai.methods || [])); form.cssVariables.splice(0, form.cssVariables.length, ...(ai.cssVariables || [])); form.dependencies.splice(0, form.dependencies.length, ...(ai.dependencies || [])); form.examples.splice(0, form.examples.length, ...ai.examples); form.preview = ai.preview; saved.value = false; draftStore.clearAiDraft()
+    // AI 从可选分类里给出的 categoryName 直接带成表单分类，匹配不到就留空由维护者选择
+    form.basicInfo.categoryId = matchCategoryId(categories.value, form.basicInfo.componentType, form.basicInfo.departmentId, ai.categoryName)
   }
   if (!['BASE', 'BUSINESS'].includes(form.basicInfo.componentType)) form.basicInfo.componentType = 'BASE'
 }
@@ -89,6 +93,31 @@ async function publish() {
     await router.push({ name: 'components', params: { code: result.code } })
   } catch (error: any) { ElMessage.error(error.response?.data?.message || '发布失败') }
 }
+/** 删除组件：逻辑删除，前台与列表都不再展示；已删除的组件编码可以重新解析生成 */
+async function removeComponent() {
+  if (!componentId.value) return
+  const label = form.basicInfo.name || form.basicInfo.code || '该组件'
+  try {
+    await ElMessageBox.confirm(
+      `删除后「${label}」将不再出现在组件文档与后台列表中，同名组件可以重新解析生成。确定删除吗？`,
+      '删除组件',
+      { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return
+  }
+  removing.value = true
+  try {
+    await adminApi.deleteComponent(componentId.value)
+    saved.value = true
+    ElMessage.success('组件已删除')
+    await router.push(status.value === 'PUBLISHED' ? { name: 'components' } : { path: '/admin/auto-scan' })
+  } catch (error: any) {
+    ElMessage.error(error.response?.data?.message || '删除失败')
+  } finally {
+    removing.value = false
+  }
+}
 async function upload(event: Event) { const input = event.target as HTMLInputElement; const files = Array.from(input.files || []).slice(0, Math.max(0, 6 - images.value.length)); for (const file of files) { const item = await adminApi.uploadImage(file); images.value.push(item); form.imageIds.push(item.id) }; markDirty(); input.value = '' }
 function onBeforeUnload(event: BeforeUnloadEvent) { if (!saved.value) event.preventDefault() }
 onBeforeRouteLeave(() => saved.value || window.confirm('当前修改尚未保存，确定离开吗？'))
@@ -114,9 +143,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         <label><span class="field-label">维护人<i class="required-mark">*</i></span><input v-model="form.basicInfo.maintainerName" :disabled="!user.profile?.roles.includes('ADMIN')" placeholder="请输入维护人" /></label>
         <label>关键词 / 标签<input v-model="tagsText" placeholder="操作，触发，提交" /></label>
         <label class="documentation-field">组件简介<textarea v-model="form.basicInfo.summary" rows="3" placeholder="说明组件解决的问题、适用场景和核心能力" /></label>
-        <label class="documentation-field">使用说明<textarea v-model="form.basicInfo.usageGuide" rows="3" placeholder="说明安装、引入、使用步骤和注意事项" /></label>
-        <label class="documentation-field">无障碍说明<textarea v-model="form.basicInfo.accessibilityGuide" rows="3" placeholder="说明键盘操作、焦点管理、ARIA 属性和读屏行为" /></label>
-        <label class="documentation-field">兼容性说明<textarea v-model="form.basicInfo.compatibilityGuide" rows="3" placeholder="说明浏览器、框架版本、SSR 和移动端兼容范围" /></label>
+        <label class="documentation-field">使用说明<textarea v-model="form.basicInfo.usageGuide" rows="3" placeholder="支持 Markdown：可用 1.、2.、3. 分行说明安装、引入和使用步骤" /></label>
+        <label class="documentation-field">无障碍说明<textarea v-model="form.basicInfo.accessibilityGuide" rows="3" placeholder="支持 Markdown：分条说明键盘操作、焦点管理、ARIA 属性和读屏行为" /></label>
+        <label class="documentation-field">兼容性说明<textarea v-model="form.basicInfo.compatibilityGuide" rows="3" placeholder="支持 Markdown：分条说明浏览器、框架版本、SSR 和移动端兼容范围" /></label>
         <label class="resource-field">资源上传<div class="resource-grid"><label class="upload-box"><IconUpload :size="23" /><b>上传封面图</b><span>支持 jpg / png，单张不超过 5 MB</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" @change="upload" /></label><label class="upload-box"><IconPhoto :size="23" /><b>上传组件截图</b><span>最多 6 张，用于文档展示</span><input type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif" @change="upload" /></label></div><div v-if="images.length" class="image-list"><span v-for="item in images" :key="item.id">{{ item.originalName }}</span></div></label>
       </div>
     </section>
@@ -170,6 +199,6 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
       <article v-for="(item,index) in form.examples" :key="index" class="example-editor"><div class="code-toolbar"><input v-model="item.title" /><el-select v-model="item.framework" @change="markDirty"><el-option label="Vue" value="Vue" /><el-option label="React" value="React" /></el-select><input v-model="item.description" placeholder="示例说明" /><button @click="removeRow(form.examples,index)"><IconTrash :size="15" /></button></div><textarea v-model="item.sourceCode" class="source-input" spellcheck="false" /></article>
     </section>
 
-    <footer class="editor-footer"><span>最后保存：{{ saved ? '已保存，所有变更均保存在当前草稿' : '有未保存修改' }}</span><div><button class="secondary-button" :disabled="saving" @click="save()">保存草稿</button><button class="secondary-button" @click="preview">预览</button><button class="primary-button" :disabled="saving" @click="publish">发布组件</button></div></footer>
+    <footer class="editor-footer"><span>最后保存：{{ saved ? '已保存，所有变更均保存在当前草稿' : '有未保存修改' }}</span><div class="editor-actions"><button v-if="componentId" class="danger-button" :disabled="saving || removing" @click="removeComponent"><IconTrash :size="16" />{{ removing ? '删除中…' : '删除组件' }}</button><button class="secondary-button" :disabled="saving" @click="save()">保存草稿</button><button class="secondary-button" @click="preview">预览</button><button class="primary-button" :disabled="saving" @click="publish">发布组件</button></div></footer>
   </div>
 </template>

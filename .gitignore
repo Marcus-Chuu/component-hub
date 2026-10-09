@@ -6,6 +6,9 @@ Thumbs.db
 
 # Local caches and runtime files
 .npm-cache/
+data/test-backups/
+data/uploads/
+data/repositories/
 **/.run/
 *.log
 

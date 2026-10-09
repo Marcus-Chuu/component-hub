@@ -2,6 +2,8 @@ package com.company.componenthub.ai.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.json.JsonReadFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -84,19 +86,12 @@ public final class RepositoryImportGraph {
             "vue.config.js", "webpack.config.js");
 
     /**
-     * JSON 注释清理：块注释跨行匹配，行注释不吞掉换行，且保留 http:// 这类取值
-     */
-    private static final Pattern JSON_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/|(?<!:)//[^\\n]*");
-
-    /**
-     * 尾逗号清理
-     */
-    private static final Pattern JSON_TRAILING_COMMA = Pattern.compile(",(\\s*[}\\]])");
-
-    /**
      * JSON 解析器
      */
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    // 使用 JSONC 语法解析，不用正则删除注释，以免损坏 "@/*"、"src/**/*.ts" 等字符串。
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA)
+            .build();
 
     private RepositoryImportGraph() {
     }
@@ -452,8 +447,6 @@ public final class RepositoryImportGraph {
         if (!Files.isRegularFile(config)) return MAPPER.createObjectNode();
         try {
             String text = Files.readString(config, StandardCharsets.UTF_8);
-            text = JSON_COMMENT.matcher(text).replaceAll("");
-            text = JSON_TRAILING_COMMA.matcher(text).replaceAll("$1");
             return MAPPER.readTree(text);
         } catch (IOException exception) {
             return MAPPER.createObjectNode();

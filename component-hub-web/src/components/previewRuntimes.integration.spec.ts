@@ -106,8 +106,11 @@ async function runFrame(name: string, srcdoc: string, payload: Record<string, un
   const messages: Array<Record<string, unknown>> = []
   dom.window.addEventListener('message', (event: MessageEvent) => messages.push(event.data as Record<string, unknown>))
   await waitFor(() => messages.some((item) => item.type === 'ready'))
-  dom.window.postMessage(payload, '*')
+  // 同窗口 postMessage 在 jsdom 中不会像真实 iframe 一样填充 source，显式构造父窗口消息。
+  dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: payload, source: dom.window }))
   await waitFor(() => messages.some((item) => item.type === 'rendered' || item.type === 'error'))
+  // 留出一个事件循环，捕获“先 error 后错误地继续 rendered”的时序回归。
+  await new Promise((resolve) => setTimeout(resolve, 20))
   const result = {
     text: (dom.window.document.body.textContent ?? '').replace(/\s+/g, ' ').trim(),
     errors: messages.filter((item) => item.type === 'error').map((item) => String(item.message)),
@@ -155,6 +158,83 @@ describe('preview runtimes', () => {
     expect(result.notes.join('|')).toContain('index.scss')
   }, 60000)
 
+  it('updates props without remounting the stateful component', async () => {
+    const statefulPreview = {
+      entryFile: 'src/Stateful.vue',
+      files: {
+        'src/Stateful.vue': [
+          '<script setup>',
+          "import { ref } from 'vue'",
+          "defineProps({ label: { type: String, default: '' } })",
+          'const count = ref(0)',
+          '</script>',
+          '<template><button @click="count++">{{ label }}:{{ count }}</button></template>',
+        ].join('\n'),
+      },
+      defaultSlot: '',
+      warnings: [],
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'Stateful', preview: statefulPreview, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const path = '/frame-stateful.html'
+    documents.set(path, srcdoc.replace(/http:\/\/localhost:3000/g, origin))
+    const dom = await JSDOM.fromURL(`${origin}${path}`, {
+      runScripts: 'dangerously', resources: 'usable', pretendToBeVisual: true,
+    })
+    const messages: Array<Record<string, unknown>> = []
+    dom.window.addEventListener('message', (event: MessageEvent) => messages.push(event.data as Record<string, unknown>))
+    await waitFor(() => messages.some((item) => item.type === 'ready'))
+
+    const dispatch = (data: Record<string, unknown>) => dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', { data, source: dom.window }),
+    )
+    dispatch({
+      source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'stateful-v1', forceReload: true, preview: statefulPreview,
+      componentProps: { label: '首次' }, slots: {}, events: [],
+    })
+    await waitFor(() => messages.some((item) => item.type === 'rendered' && item.renderId === 1))
+    const button = dom.window.document.querySelector('button') as HTMLButtonElement
+    button.click()
+    await waitFor(() => button.textContent?.includes('首次:1') === true)
+
+    dispatch({
+      source: 'component-hub-preview-host', type: 'render', renderId: 2,
+      sourceKey: 'stateful-v1', forceReload: false,
+      componentProps: { label: '更新' }, slots: {}, events: [],
+    })
+    await waitFor(() => messages.some((item) => item.type === 'rendered' && item.renderId === 2))
+    expect(button.textContent).toContain('更新:1')
+    dom.window.close()
+  }, 60000)
+
+  it('does not report success after a runtime compilation error', async () => {
+    const broken = {
+      entryFile: 'src/Broken.vue',
+      files: { 'src/Broken.vue': '<script setup>throw new Error("预览失败")</script><template><div /></template>' },
+      defaultSlot: '',
+      warnings: [],
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'Broken', preview: broken, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('runtime-error', srcdoc, {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'broken-v1', forceReload: true, preview: broken,
+      componentProps: {}, slots: {}, events: [],
+    })
+
+    expect(result.errors.join('|')).toContain('预览失败')
+    expect(result.rendered).toBe(false)
+  }, 60000)
+
   it('renders an example that uses element plus and the documented component', async () => {
     const wrapper = mount(ExampleStaticPreview, {
       props: {
@@ -182,6 +262,140 @@ describe('preview runtimes', () => {
     expect(result.text).toContain('提交')
     expect(result.text).toContain('格式化:框')
   }, 60000)
+
+  it('renders an example that imports the component through a sibling relative path', async () => {
+    // 示例注入在沙箱根目录，./HubButton.vue 会被 loader 解析成裸文件名：
+    // 必须仍能取到仓库内文件，而不是被当成“沙箱未预置的企业依赖”替换成空壳
+    const buttonPreview = {
+      entryFile: 'src/components/HubButton.vue',
+      files: {
+        'src/components/HubButton.vue': [
+          '<script setup>',
+          "defineProps({ label: { type: String, default: '' } })",
+          '</script>',
+          '<template><button class="hub-button">{{ label }}</button></template>',
+        ].join('\n'),
+      },
+      defaultSlot: '',
+      warnings: [],
+    }
+    const exampleSource = [
+      '<script setup lang="ts">',
+      "import HubButton from './HubButton.vue'",
+      '</script>',
+      '<template><HubButton label="提交申请" /></template>',
+    ].join('\n')
+    const wrapper = mount(ExampleStaticPreview, {
+      props: {
+        example: { id: 1, title: '基础用法', framework: 'Vue', description: '', sourceCode: exampleSource, sortNo: 1 },
+        componentCode: 'HubButton2',
+        preview: buttonPreview,
+      },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('sibling-import', srcdoc, {
+      source: 'component-hub-example-host',
+      type: 'render',
+      exampleFile: 'example-1.vue',
+      exampleSource,
+      componentCode: 'HubButton2',
+      entryName: 'HubButton',
+      componentEntry: buttonPreview.entryFile,
+      componentFiles: buttonPreview.files,
+    })
+
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('提交申请')
+    expect(result.notes.join('|')).not.toContain('未预置该依赖')
+    expect(result.warnings.join('|')).not.toContain('未预置该依赖')
+  }, 60000)
+
+  it('renders a component whose template uses TypeScript assertions', async () => {
+    // 仓库里的 UserTable 在模板表达式里用了 `row as UserRecord`：
+    // 沙箱模板编译器拿不到 expressionPlugins，不处理就会 Unexpected token 直接失败
+    const assertionPreview = {
+      entryFile: 'src/components/UserTable/index.vue',
+      files: {
+        'src/components/UserTable/index.vue': [
+          '<script setup lang="ts">',
+          'interface UserRecord { id: number; name: string }',
+          'const props = defineProps<{ rows: UserRecord[] }>()',
+          "const emit = defineEmits<{ edit: [row: UserRecord] }>()",
+          '</script>',
+          '<template>',
+          '  <ul>',
+          '    <li v-for="row in props.rows" :key="row.id">',
+          '      <span :title="(row as UserRecord).name">{{ row.name }}</span>',
+          '      <button type="button" @click="emit(\'edit\', row as UserRecord)">查看</button>',
+          '    </li>',
+          '  </ul>',
+          '</template>',
+        ].join('\n'),
+      } as Record<string, string>,
+      defaultSlot: '',
+      warnings: [],
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: {
+        componentCode: 'UserTable',
+        preview: assertionPreview,
+        attributes: [{ name: 'rows', description: '', dataType: 'array', defaultValue: '[{"id":1,"name":"陈晨"}]', optionalValues: '' }],
+        events: [{ name: 'edit', description: '', callbackParams: 'row: UserRecord', triggerTiming: '', returnType: 'void' }],
+        slots: [],
+      },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('template-assertion', srcdoc, {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'assertion-v1', forceReload: true, preview: assertionPreview,
+      componentProps: { rows: [{ id: 1, name: '陈晨' }] }, slots: {}, events: ['edit'],
+    })
+
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('陈晨')
+    expect(result.text).toContain('查看')
+  }, 60000)
+
+  it('sizes the preview frame from the content height reported by the sandbox', async () => {
+    // jsdom 没有布局（scrollHeight 恒为 0），这里只验证宿主侧：收到内容高度后外框按内容自适应
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'FancyBox', preview, attributes: [], events: [], slots: [] },
+    })
+    const frame = wrapper.find('iframe').element as HTMLIFrameElement
+    expect(wrapper.find('.preview-frame-shell').attributes('style')).toContain('380px')
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { source: 'component-hub-preview-runtime', type: 'resize', renderId: 0, height: 720 },
+      source: frame.contentWindow as Window,
+    }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.preview-frame-shell').attributes('style')).toContain('720px')
+    // 极端高度要收敛在上限内，超出部分交给框内滚动
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { source: 'component-hub-preview-runtime', type: 'resize', renderId: 0, height: 5000 },
+      source: frame.contentWindow as Window,
+    }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.preview-frame-shell').attributes('style')).toContain('1200px')
+    wrapper.unmount()
+  })
+
+  it('centers the component without hiding horizontal overflow', async () => {
+    // flex 居中在内容比容器宽时会把左侧溢出裁掉且滚不回去，必须用 auto margin 居中
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'FancyBox', preview, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    expect(srcdoc).toContain('#preview-root{width:100%;display:flex;align-items:center;justify-content:flex-start}')
+    expect(srcdoc).toContain('#preview-root>*{margin:0 auto}')
+    expect(srcdoc).not.toContain('#preview-root{display:flex;align-items:center;justify-content:center}')
+  })
 
   it('explains why the component body itself could not render', async () => {
     // 预览包缺了本地关联文件（旧版盲扫包就是这样）：必须说清缺哪个文件，而不是笼统地说“没有预览源码包”

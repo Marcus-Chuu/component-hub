@@ -46,6 +46,49 @@ public class CategoryService {
     }
 
     /**
+     * description : 查询可用的分类名称，供 AI 生成草稿时作为闭集选项
+     * 不带登录用户上下文，定时任务与 AI 解析都用它；只返回启用且未删除的分类
+     *
+     * @param componentType 组件类型
+     * @param departmentId 限定部门，null 表示不限部门（管理员）
+     * @return 去重后的分类名称
+     */
+    @Transactional(readOnly = true)
+    public List<String> optionNames(String componentType, Long departmentId) {
+        String type = normalizeType(componentType);
+        List<CategoryDtos.CategoryItem> items = departmentId == null
+                ? categoryMapper.findTree(true, null, null)
+                : categoryMapper.findTree(false, departmentId, null);
+        return items.stream()
+                .filter(item -> item.enabled() && type.equals(item.componentType()))
+                .map(CategoryDtos.CategoryItem::name)
+                .filter(name -> name != null && !name.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    /**
+     * description : 按部门与类型把 AI 给出的分类名称解析为主键
+     *
+     * @param departmentId 所属部门
+     * @param componentType 组件类型
+     * @param name 分类名称
+     * @return 分类主键，匹配不到时返回 null
+     */
+    @Transactional(readOnly = true)
+    public Long resolveId(Long departmentId, String componentType, String name) {
+        if (departmentId == null || name == null || name.isBlank()) return null;
+        String type = normalizeType(componentType);
+        String target = name.trim();
+        return categoryMapper.findTree(false, departmentId, null).stream()
+                .filter(item -> item.enabled() && type.equals(item.componentType()))
+                .filter(item -> target.equalsIgnoreCase(item.name() == null ? "" : item.name().trim()))
+                .map(CategoryDtos.CategoryItem::id)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
      * description : 按当前用户的数据范围查询分类列表
      *
      * @param keyword 分类名称关键字

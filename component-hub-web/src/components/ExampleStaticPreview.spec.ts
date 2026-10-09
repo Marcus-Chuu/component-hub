@@ -42,6 +42,7 @@ function frameHarness(wrapper: Wrapper) {
     postMessage,
     send,
     ready: () => send({ source: 'component-hub-example-runtime', type: 'ready' }),
+    payload: (index: number) => postMessage.mock.calls[index][0] as Record<string, unknown>,
   }
 }
 
@@ -79,7 +80,7 @@ describe('ExampleStaticPreview', () => {
     harness.ready()
     expect((harness.postMessage.mock.calls[0][0] as Record<string, unknown>).exampleSource).toBe(source)
     expect(wrapper.find('.example-overlay').exists()).toBe(true)
-    harness.send({ source: 'component-hub-example-runtime', type: 'rendered' })
+    harness.send({ source: 'component-hub-example-runtime', type: 'rendered', renderId: harness.payload(0).renderId })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.example-overlay').exists()).toBe(false)
     wrapper.unmount()
@@ -94,8 +95,6 @@ describe('ExampleStaticPreview', () => {
 
   it('falls back to the source note when a Vue example has no renderable template', async () => {
     const wrapper = mountPreview({ sourceCode: 'const answer = 42' })
-    const harness = frameHarness(wrapper)
-    harness.ready()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.find('.example-unsupported').text()).toContain('没有可直接运行的前端模板')
@@ -106,10 +105,11 @@ describe('ExampleStaticPreview', () => {
     const wrapper = mountPreview()
     const harness = frameHarness(wrapper)
     harness.ready()
-    harness.send({ source: 'component-hub-example-runtime', type: 'error', message: '缺少关联文件：src/x.vue' })
+    const renderId = harness.payload(0).renderId
+    harness.send({ source: 'component-hub-example-runtime', type: 'error', renderId, message: '缺少关联文件：src/x.vue' })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.example-overlay.error').text()).toContain('缺少关联文件')
-    harness.send({ source: 'component-hub-example-runtime', type: 'resize', height: 4000 })
+    harness.send({ source: 'component-hub-example-runtime', type: 'resize', renderId, height: 4000 })
     await wrapper.vm.$nextTick()
     expect(wrapper.find('iframe').attributes('style')).toContain('height: 520px')
     wrapper.unmount()
@@ -123,6 +123,39 @@ describe('ExampleStaticPreview', () => {
       source: window as unknown as MessageEventSource,
     }))
     expect(harness.postMessage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('recovers when unsupported source is replaced by a runnable Vue template', async () => {
+    const wrapper = mountPreview({ sourceCode: 'const answer = 42' })
+    expect(wrapper.find('iframe').exists()).toBe(false)
+
+    await wrapper.setProps({ example: sampleExample({ sourceCode: '<div>恢复预览</div>' }) })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('iframe').exists()).toBe(true)
+
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    expect(harness.postMessage).toHaveBeenCalledTimes(1)
+    expect(harness.payload(0).exampleSource).toContain('恢复预览')
+    wrapper.unmount()
+  })
+
+  it('ignores stale render responses', async () => {
+    const wrapper = mountPreview()
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    const firstId = Number(harness.payload(0).renderId)
+
+    await wrapper.setProps({ example: sampleExample({ sourceCode: '<div>第二次</div>' }) })
+    const latestId = Number(harness.payload(1).renderId)
+    harness.send({ source: 'component-hub-example-runtime', type: 'error', renderId: firstId, message: '旧错误' })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).not.toContain('旧错误')
+
+    harness.send({ source: 'component-hub-example-runtime', type: 'rendered', renderId: latestId })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.example-overlay').exists()).toBe(false)
     wrapper.unmount()
   })
 })

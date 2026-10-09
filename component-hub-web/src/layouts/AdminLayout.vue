@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { IconBox, IconCategory, IconFileDescription, IconGitBranch, IconSparkles } from '@tabler/icons-vue'
+import { IconBox, IconCategory, IconClockBolt, IconFileDescription, IconGitBranch, IconSparkles } from '@tabler/icons-vue'
 
 const groups = [
   { title: '组件维护', items: [{ label: '组件录入', to: '/admin/components/create', icon: IconFileDescription }, { label: 'AI 组件解析', to: '/admin/components/ai-import', icon: IconSparkles }] },
   { title: '分类管理', items: [{ label: '分类管理', to: '/admin/categories', icon: IconCategory }] },
-  { title: '系统配置', items: [{ label: '系统仓库配置', to: '/admin/system-repositories', icon: IconGitBranch }] },
+  { title: '系统配置', items: [{ label: '系统仓库配置', to: '/admin/system-repositories', icon: IconGitBranch }, { label: '自动扫描', to: '/admin/auto-scan', icon: IconClockBolt }] },
 ]
 </script>
 

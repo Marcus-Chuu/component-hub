@@ -37,9 +37,6 @@ const isVueExample = computed(() => {
   return !/\breact\b/i.test(source) && /<\/?[a-zA-Z][\w:-]*/.test(source)
 })
 
-/** 当前示例是否真的能进沙箱运行：非 Vue 或没有可运行模板时都退化为源码说明 */
-const runtimeAvailable = computed(() => isVueExample.value && status.value !== 'unsupported')
-
 /** 把示例源码规范成可加载的模块；返回 null 表示该示例不支持静态运行 */
 function normalizeSource(raw: string) {
   const source = (raw ?? '').replace(/\u0000/g, '').trim()
@@ -50,17 +47,20 @@ function normalizeSource(raw: string) {
   return null
 }
 
+/** 当前示例是否真的能进沙箱运行：非 Vue 或没有可运行模板时都退化为源码说明 */
+const normalizedSource = computed(() => normalizeSource(props.example.sourceCode ?? ''))
+const runtimeAvailable = computed(() => isVueExample.value && normalizedSource.value !== null)
+const unsupportedMessage = computed(() => isVueExample.value
+  ? '该示例没有可直接运行的前端模板，请参考下方源码接入。'
+  : `该示例标注为 ${props.example.framework || '其他'} 框架，暂不提供静态运行效果，请参考下方源码。`)
+
 function postRender() {
-  if (!isVueExample.value) {
+  if (!runtimeAvailable.value) {
     status.value = 'unsupported'
+    message.value = unsupportedMessage.value
     return
   }
-  const normalized = normalizeSource(props.example.sourceCode ?? '')
-  if (!normalized) {
-    status.value = 'unsupported'
-    message.value = '该示例没有可直接运行的前端模板，请参考下方源码接入。'
-    return
-  }
+  const normalized = normalizedSource.value!
   if (!frameReady.value || !iframe.value?.contentWindow) return
   renderSeq += 1
   status.value = 'rendering'
@@ -90,11 +90,11 @@ function handleFrameMessage(event: MessageEvent) {
   } else if (type === 'error' && event.data.renderId === renderSeq) {
     status.value = 'error'
     message.value = event.data.message || '示例运行失败，请参考下方源码。'
-  } else if (type === 'warning') {
+  } else if (type === 'warning' && event.data.renderId === renderSeq) {
     warning.value = event.data.message || ''
-  } else if (type === 'notes') {
+  } else if (type === 'notes' && event.data.renderId === renderSeq) {
     runtimeNotes.value = Array.isArray(event.data.notes) ? event.data.notes : []
-  } else if (type === 'resize') {
+  } else if (type === 'resize' && event.data.renderId === renderSeq) {
     const height = Number(event.data.height)
     if (Number.isFinite(height) && height > 0) frameHeight.value = Math.min(Math.max(Math.ceil(height), 96), 520)
   }
@@ -116,10 +116,11 @@ const frameDocument = computed(() => {
   const send = (type, data) => parent.postMessage(Object.assign({ source: 'component-hub-example-runtime', type: type }, data || {}), '*');
 ${previewResolverPrelude}
   const root = () => document.getElementById('example-root');
+  let activeRenderId;
   const reportHeight = () => {
     const node = root();
     const height = Math.ceil((node ? node.scrollHeight : 0) + 48);
-    if (height > 0) send('resize', { height: height });
+    if (height > 0) send('resize', { renderId: activeRenderId, height: height });
   };
   let app;
   let timer;
@@ -129,8 +130,10 @@ ${previewResolverPrelude}
     const data = event.data;
     if (event.source !== parent || !data || data.source !== 'component-hub-example-host' || data.type !== 'render') return;
     queue = queue.then(async () => {
+    const renderId = data.renderId;
+    activeRenderId = renderId;
     let failed = false;
-    const reportError = error => { failed = true; send('error', { renderId: data.renderId, message: error && error.message ? error.message : String(error) }); };
+    const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
     try {
       const Vue = window.Vue;
       const loader = window['vue3-sfc-loader'];
@@ -173,15 +176,15 @@ ${previewResolverPrelude}
       const referenced = previewPlainText(data.componentCode)
         && previewPlainText(data.exampleSource).indexOf(previewPlainText(data.componentCode)) >= 0;
       if (componentError) {
-        send('warning', { message: '组件本体未能加载：' + componentError });
+        send('warning', { renderId, message: '组件本体未能加载：' + componentError });
       } else if (!component && !data.componentEntry && referenced) {
-        send('warning', { message: '该组件没有预览源码包，示例中的组件不会渲染；重新解析组件即可生成。' });
+        send('warning', { renderId, message: '该组件没有预览源码包，示例中的组件不会渲染；重新解析组件即可生成。' });
       } else if (!component && referenced) {
-        send('warning', { message: '组件本体的预览源码包不完整，示例中的组件不会渲染。' });
+        send('warning', { renderId, message: '组件本体的预览源码包不完整，示例中的组件不会渲染。' });
       }
-      send('notes', { notes: notes });
+      send('notes', { renderId, notes: notes });
       await Vue.nextTick();
-      if (!failed) send('rendered', { renderId: data.renderId });
+      if (!failed) send('rendered', { renderId });
       setTimeout(reportHeight, 80);
     } catch (error) {
       reportError(error);
@@ -196,9 +199,17 @@ ${previewResolverPrelude}
 watch(
   () => [props.componentCode, props.example.sourceCode, props.preview] as const,
   () => {
-    if (!frameReady.value) return
     warning.value = ''
     runtimeNotes.value = []
+    if (!runtimeAvailable.value) {
+      frameReady.value = false
+      status.value = 'unsupported'
+      message.value = unsupportedMessage.value
+      return
+    }
+    if (status.value === 'unsupported') status.value = 'preparing'
+    message.value = ''
+    if (!frameReady.value) return
     postRender()
   },
   { deep: true },
@@ -233,7 +244,7 @@ onBeforeUnmount(() => {
       <div v-if="status === 'rendering' || status === 'preparing'" class="example-overlay"><IconRefresh class="spin" :size="17" /><span>正在渲染示例…</span></div>
       <div v-else-if="status === 'error'" class="example-overlay error"><IconAlertTriangle :size="17" /><span>{{ message || '示例暂不可运行，请参考下方源码。' }}</span><button type="button" @click="postRender"><IconRefresh :size="14" />重试</button></div>
     </template>
-    <p v-else-if="!runtimeAvailable" class="example-unsupported"><IconAlertTriangle :size="17" /><span>{{ message || `该示例标注为 ${example.framework || '其他'} 框架，暂不提供静态运行效果，请参考下方源码。` }}</span></p>
+    <p v-else-if="!runtimeAvailable" class="example-unsupported"><IconAlertTriangle :size="17" /><span>{{ message || unsupportedMessage }}</span></p>
     <p v-if="warning && status === 'ready'" class="example-warning"><IconAlertTriangle :size="15" /><span>{{ warning }}</span></p>
     <p v-if="runtimeNotes.length" class="example-warning"><IconAlertTriangle :size="15" /><span>{{ runtimeNotes.join('；') }}</span></p>
   </div>

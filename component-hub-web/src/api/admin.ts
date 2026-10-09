@@ -23,8 +23,19 @@ export interface AdminSystemOptions { admin: boolean; items: AdminSystemItem[] }
 export interface RepositoryItem { id: number; systemId: number; systemCode: string; systemName: string; departmentId: number; repoUrl: string; defaultBranch: string; pathAliases: string; enabled: boolean; remark: string; versionLock: number; username: string; hasAccessToken: boolean }
 export type RepositoryPayload = Partial<RepositoryItem> & { accessToken?: string }
 
+/** 自动扫描开关与运行配置 */
+export interface AutoScanSetting { enabled: boolean; running: boolean; cron: string; overwrite: string; maxComponents: number; maxScanResults: number; model: string; repositories: number }
+/** 单条自动扫描日志 */
+export interface AutoScanLog { id: number; systemId: number; systemName: string; commitId?: string; status: string; componentCount: number; skippedCount: number; errorMessage?: string; createdAt: string }
+/** 后台组件列表项（草稿待发布清单也用这个结构） */
+export interface AdminComponentListItem { id: number; code: string; name: string; componentType: string; categoryName?: string; systemName?: string; departmentName?: string; versionNo?: string; status: string; versionLock: number; updatedAt: string }
+
 export const adminApi = {
+  async components(params: { keyword?: string; status?: string } = {}) {
+    return (await http.get<ApiResponse<AdminComponentListItem[]>>('/admin/components', { params })).data.data
+  },
   async component(id: number) { return (await http.get<ApiResponse<ComponentDetail>>(`/admin/components/${id}`)).data.data },
+  async deleteComponent(id: number) { await http.delete(`/admin/components/${id}`) },
   async createComponent(payload: ComponentDraft) { return (await http.post<ApiResponse<SaveResponse>>('/admin/components', payload)).data.data },
   async updateComponent(id: number, payload: ComponentDraft) { return (await http.put<ApiResponse<SaveResponse>>(`/admin/components/${id}`, payload)).data.data },
   async publishComponent(id: number, versionLock: number) { return (await http.post<ApiResponse<SaveResponse>>(`/admin/components/${id}/publish`, { versionLock })).data.data },
@@ -43,4 +54,11 @@ export const adminApi = {
   async createRepository(payload: RepositoryPayload) { return (await http.post<ApiResponse<RepositoryItem>>('/admin/system-repositories', payload)).data.data },
   async updateRepository(id: number, payload: RepositoryPayload) { return (await http.put<ApiResponse<RepositoryItem>>(`/admin/system-repositories/${id}`, payload)).data.data },
   async checkRepository(id: number) { return (await http.post<ApiResponse<{ available: boolean; message: string; branch: string }>>(`/admin/system-repositories/${id}/check`)).data.data },
+  async autoScanSetting() { return (await http.get<ApiResponse<AutoScanSetting>>('/admin/ai/auto-draft')).data.data },
+  async updateAutoScanSetting(enabled: boolean) { return (await http.put<ApiResponse<AutoScanSetting>>('/admin/ai/auto-draft', { enabled })).data.data },
+  async runAutoScan() { return (await http.post<ApiResponse<{ started: boolean; message: string }>>('/admin/ai/auto-draft/run')).data.data },
+  async autoScanLogs(pageNo: number, pageSize: number) {
+    const page = await http.get<ApiResponse<{ records: AutoScanLog[]; pageNo: number; pageSize: number; total: number }>>('/admin/ai/auto-draft/logs', { params: { pageNo, pageSize } })
+    return page.data.data
+  },
 }

@@ -5,6 +5,7 @@ import com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper;
 import com.company.componenthub.ai.model.ModelGateway;
 import com.company.componenthub.ai.tools.RepoFileReader;
 import com.company.componenthub.auth.application.CurrentUser;
+import com.company.componenthub.category.application.CategoryService;
 import com.company.componenthub.common.error.BusinessException;
 import com.company.componenthub.common.audit.AuditService;
 import com.company.componenthub.file.application.FileObjectService;
@@ -97,6 +98,11 @@ public class AiTaskService {
     private final RuleDraftParser ruleParser;
 
     /**
+     * 分类服务：把可用分类作为闭集交给模型
+     */
+    private final CategoryService categoryService;
+
+    /**
      * 预览组装器
      */
     private final PreviewAssembler previewAssembler;
@@ -160,7 +166,7 @@ public class AiTaskService {
                           ModelGateway modelGateway, RuleDraftParser ruleParser,
                           PreviewAssembler previewAssembler, PreviewVendorBundler previewBundle,
                           ObjectMapper objectMapper, AuditService auditService,
-                          AiTaskEventPublisher eventPublisher,
+                          AiTaskEventPublisher eventPublisher, CategoryService categoryService,
                          @Qualifier("aiTaskExecutor") Executor executor,
                          @Value("${component-hub.ai.max-context-bytes:2097152}") int maxContextBytes,
                          @Value("${component-hub.ai.task-timeout:180s}") Duration taskTimeout) {
@@ -176,6 +182,7 @@ public class AiTaskService {
         this.objectMapper = objectMapper;
         this.auditService = auditService;
         this.eventPublisher = eventPublisher;
+        this.categoryService = categoryService;
         this.executor = executor;
         this.maxContextBytes = maxContextBytes;
         this.taskTimeout = taskTimeout;
@@ -210,6 +217,33 @@ public class AiTaskService {
                 request.guidance(), null, modelName, user.id());
         runAfterCommit(() -> processRepository(taskId, request, repository, modelName, user.id()));
         auditService.success(user.id(), "AI_PARSE_CREATE", "AI_PARSE_TASK", taskId, "REPOSITORY");
+        return new AiDtos.TaskCreated(taskId);
+    }
+
+    /** 上传组件用于定位仓库入口，任务仍按仓库模式读取完整依赖上下文。 */
+    @Transactional
+    public AiDtos.TaskCreated createRepositoryUploadTask(Long systemId, String componentType, String branch,
+                                                         String requestedModel, String guidance, MultipartFile file) {
+        CurrentUser.UserIdentity user = currentUser.required();
+        RepositoryDtos.RepositoryItem repository = repositoryService.findBySystem(systemId);
+        if (!repository.enabled()) throw new BusinessException("REPOSITORY_DISABLED", "系统仓库已停用，请改用单文件解析");
+        String name = RepositoryUploadLocator.fileName(file.getOriginalFilename());
+        if (CODE_EXTENSIONS.stream().noneMatch(extension -> name.toLowerCase(java.util.Locale.ROOT).endsWith(extension))) {
+            throw new BusinessException("FILE_TYPE", "仓库解析请选择 Vue / TS / JS / JSON / MD / TXT 文件");
+        }
+        if (!List.of("BASE", "BUSINESS").contains(componentType == null ? "" : componentType)) {
+            throw new BusinessException("AI_COMPONENT_TYPE", "请选择有效的组件类型");
+        }
+        String modelName = resolveModel(requestedModel);
+        String selectedBranch = branch == null || branch.isBlank() ? repository.defaultBranch() : branch;
+        FileObjectService.FileItem stored = fileService.uploadAiSource(file);
+        AiDtos.RepositoryTaskRequest request = new AiDtos.RepositoryTaskRequest(
+                systemId, componentType, selectedBranch, name, guidance, modelName);
+        Long taskId = insertTask("REPOSITORY", systemId, componentType, name, selectedBranch,
+                guidance, stored.id(), modelName, user.id());
+        // 异步任务读取持久化文件，不持有请求结束后会被清理的 MultipartFile。
+        runAfterCommit(() -> processRepository(taskId, request, repository, modelName, user.id(), stored.id()));
+        auditService.success(user.id(), "AI_PARSE_CREATE", "AI_PARSE_TASK", taskId, "REPOSITORY_UPLOAD");
         return new AiDtos.TaskCreated(taskId);
     }
 
@@ -330,20 +364,27 @@ public class AiTaskService {
      */
     private void processRepository(Long taskId, AiDtos.RepositoryTaskRequest request,
                                    RepositoryDtos.RepositoryItem repository, String modelName, Long userId) {
+        processRepository(taskId, request, repository, modelName, userId, null);
+    }
+
+    private void processRepository(Long taskId, AiDtos.RepositoryTaskRequest request,
+                                   RepositoryDtos.RepositoryItem repository, String modelName, Long userId, Long uploadedFileId) {
         try {
             start(taskId, "repository-config", 5, "读取仓库配置");
             Path workTree = prepareRepository(taskId, repository, request.branch());
             progress(taskId, "locate-entry", 25, "定位组件入口");
-            Path entry = locateEntry(workTree, request.entryPath());
+            Path entry = uploadedFileId == null ? locateEntry(workTree, request.entryPath())
+                    : RepositoryUploadLocator.locate(workTree, request.entryPath(), fileService.content(uploadedFileId));
+            String entryPath = workTree.relativize(entry).toString().replace('\\', '/');
             progress(taskId, "dependency-analysis", 45, "分析组件依赖与相邻文件");
             RepositoryImportGraph.Result resolution = RepositoryImportGraph.resolve(workTree, entry, maxContextBytes,
                     repository.pathAliases());
             String context = resolution.context();
             saveSource(taskId, "仓库 " + repository.systemName() + " · " + repository.repoUrl() + " · " + workTree.relativize(entry),
-                    commitId(workTree), null, context, userId);
+                    commitId(workTree), uploadedFileId, context, userId);
             RepoFileReader.bind(workTree);
             try {
-                generate(taskId, request.entryPath(), request.componentType(), modelName, request.guidance(), resolution,
+                generate(taskId, entryPath, request.componentType(), modelName, request.guidance(), resolution,
                         userId, false, workTree);
             } finally {
                 RepoFileReader.unbind();
@@ -409,7 +450,7 @@ public class AiTaskService {
         long deadlineNanos = System.nanoTime() + taskTimeout.toNanos();
         for (int attempt = 0; attempt < 2 && draft == null; attempt++) {
             try {
-                String raw = generateBeforeDeadline(context, guidance, modelName, deadlineNanos);
+                String raw = generateBeforeDeadline(context, categoryGuidance(guidance, componentType), modelName, deadlineNanos);
                 draft = normalizeDraft(readDraft(raw, objectMapper), componentType);
             } catch (Exception exception) {
                 modelFailure = exception;
@@ -471,9 +512,27 @@ public class AiTaskService {
      */
     static String generateWithDeadline(ModelGateway gateway, String context, String guidance, String modelName,
                                        long deadlineNanos) throws Exception {
+        return generateWithDeadline(gateway, null, context, guidance, modelName, deadlineNanos);
+    }
+
+    /**
+     * description : 使用可取消 Future 执行限时模型调用，可指定系统提示词
+     *
+     * @param gateway 模型网关
+     * @param systemPrompt 系统提示词，null 表示使用网关默认提示词
+     * @param context 上下文
+     * @param guidance 引导说明
+     * @param modelName 模型名称
+     * @param deadlineNanos 截止纳秒时间
+     * @return 模型原始响应
+     */
+    static String generateWithDeadline(ModelGateway gateway, String systemPrompt, String context, String guidance,
+                                       String modelName, long deadlineNanos) throws Exception {
         long remainingNanos = deadlineNanos - System.nanoTime();
         if (remainingNanos <= 0) throw new TimeoutException("AI 解析总超时");
-        FutureTask<String> future = new FutureTask<>(() -> gateway.generate(context, guidance, modelName));
+        FutureTask<String> future = new FutureTask<>(() -> systemPrompt == null
+                ? gateway.generate(context, guidance, modelName)
+                : gateway.generateWithSystem(systemPrompt, context, guidance, modelName));
         Thread worker = Thread.ofVirtual().name("ai-model-call").start(future);
         try {
             return future.get(remainingNanos, TimeUnit.NANOSECONDS);
@@ -680,6 +739,22 @@ public class AiTaskService {
     }
 
     /**
+     * description : 在用户引导说明后追加数据库里的可选分类，让模型在闭集内给出 categoryName
+     *
+     * @param guidance 用户引导说明
+     * @param componentType 组件类型
+     * @return 带分类选项的引导说明
+     */
+    private String categoryGuidance(String guidance, String componentType) {
+        String base = guidance == null ? "" : guidance.trim();
+        // 手动导入时不知道最终落库部门，这里给出全部启用分类，编辑页会按同名分类再校验一次
+        List<String> names = categoryService.optionNames(componentType, null);
+        if (names.isEmpty()) return base;
+        String hint = "可选组件分类（categoryName 必须从中原样选择一个）：" + String.join("、", names);
+        return base.isEmpty() ? hint : base + "\n" + hint;
+    }
+
+    /**
      * description : 补齐草稿默认值并约束组件类型
      *
      * @param draft 草稿
@@ -696,7 +771,8 @@ public class AiTaskService {
                 draft.methods() == null ? List.of() : draft.methods(),
                 draft.cssVariables() == null ? List.of() : draft.cssVariables(),
                 draft.dependencies() == null ? List.of() : draft.dependencies(),
-                draft.examples() == null ? List.of() : draft.examples(), draft.preview());
+                draft.examples() == null ? List.of() : draft.examples(), draft.preview(),
+                defaultString(draft.categoryName(), ""));
     }
 
     /**
@@ -711,7 +787,7 @@ public class AiTaskService {
         return new AiDtos.ComponentDraft(draft.name(), draft.code(), draft.componentType(), draft.summary(),
                 draft.usageGuide(), draft.accessibilityGuide(), draft.compatibilityGuide(), draft.tags(), draft.props(),
                 draft.events(), draft.slots(), draft.methods(), draft.cssVariables(), draft.dependencies(),
-                draft.examples(), preview);
+                draft.examples(), preview, draft.categoryName());
     }
 
     /**

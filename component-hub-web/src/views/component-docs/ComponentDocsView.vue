@@ -8,7 +8,6 @@ import {
   IconArrowsLeftRight,
   IconBadge,
   IconBox,
-  IconBraces,
   IconCalendar,
   IconCards,
   IconChartBar,
@@ -27,6 +26,7 @@ import {
   IconMenu2,
   IconMessage2,
   IconRadio,
+  IconRectangle,
   IconRefresh,
   IconSearch,
   IconSelector,
@@ -39,6 +39,8 @@ import {
 import { ElMessage } from 'element-plus'
 import DynamicComponentPreview from '../../components/DynamicComponentPreview.vue'
 import ExampleStaticPreview from '../../components/ExampleStaticPreview.vue'
+import MarkdownContent from '../../components/MarkdownContent.vue'
+import { copyText } from '../../utils/clipboard'
 import {
   catalogApi,
   type CategoryItem,
@@ -69,7 +71,7 @@ const businessComponents = computed(() => components.value.filter((item) => item
 const filteredCategories = computed(() => categories.value.filter((item) => !componentType.value || item.componentType === componentType.value))
 
 const iconMap: Record<string, typeof IconBox> = {
-  button: IconBox,
+  button: IconRectangle,
   input: IconForms,
   select: IconSelector,
   table: IconTable,
@@ -102,10 +104,89 @@ const iconMap: Record<string, typeof IconBox> = {
   settings: IconSettings,
 }
 
-function iconFor(code: string) {
-  const key = (code || '').replace(/[^a-zA-Z]/g, '').toLowerCase()
-  return iconMap[key] ?? IconBraces
+/** 中文关键字：组件按中文命名时同样能命中语义图标 */
+const iconAliasMap: Record<string, typeof IconBox> = {
+  按钮: IconRectangle,
+  输入框: IconForms,
+  表单: IconForms,
+  下拉: IconSelector,
+  选择器: IconSelector,
+  表格: IconTable,
+  列表: IconList,
+  卡片: IconCards,
+  标签: IconTag,
+  徽标: IconBadge,
+  角标: IconBadge,
+  头像: IconUserCircle,
+  用户: IconUserCircle,
+  弹窗: IconAppWindow,
+  对话框: IconAppWindow,
+  抽屉: IconAppWindow,
+  上传: IconCloudUpload,
+  下载: IconCloudUpload,
+  树: IconHierarchy2,
+  层级: IconHierarchy2,
+  分页: IconArrowsLeftRight,
+  翻页: IconArrowsLeftRight,
+  日期: IconCalendar,
+  日历: IconCalendar,
+  时间: IconClock,
+  时钟: IconClock,
+  倒计时: IconClock,
+  提示: IconMessage2,
+  气泡: IconMessage2,
+  开关: IconToggleLeft,
+  单选: IconRadio,
+  复选: IconCheckbox,
+  滑块: IconAdjustmentsHorizontal,
+  过滤: IconAdjustmentsHorizontal,
+  筛选: IconAdjustmentsHorizontal,
+  进度: IconChartBar,
+  图表: IconChartBar,
+  统计: IconChartBar,
+  加载: IconLoader,
+  空状态: IconInbox,
+  设置: IconSettings,
+  面包屑: IconLink,
+  链接: IconLink,
+  警告: IconAlertTriangle,
+  提醒: IconAlertTriangle,
+  菜单: IconMenu2,
+  导航: IconMenu2,
+  侧边栏: IconMenu2,
 }
+
+/** 关键字按长度倒序，保证 datepicker 先于 date 命中 */
+const iconKeywords = Object.entries({ ...iconMap, ...iconAliasMap })
+  .sort((left, right) => right[0].length - left[0].length)
+
+interface ComponentGlyph {
+  icon?: typeof IconBox
+  text: string
+}
+
+/**
+ * description : 生成组件字形，优先语义图标，取不到时退回首字徽标
+ * 编码与名称命中任意关键字即可，避免整列组件都是同一个 {} 占位图标
+ *
+ * @param item 组件编码与名称
+ * @return 语义图标或首字
+ */
+function glyphFor(item: { code?: string; name?: string }): ComponentGlyph {
+  const sources = [item.code ?? '', item.name ?? '']
+    .map((value) => value.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, ''))
+  const hit = iconKeywords.find(([keyword]) => sources.some((source) => source.includes(keyword)))
+  const label = (item.name || item.code || '').trim()
+  return { icon: hit ? hit[1] : undefined, text: label ? label.slice(0, 1).toUpperCase() : '#' }
+}
+
+/** 底色只区分组件类型，不区分单个组件 */
+const typeGlyphClass = (componentType?: ComponentType) => (componentType === 'BUSINESS' ? 'glyph-business' : 'glyph-base')
+
+const toGlyphRow = (item: ComponentSummary) => ({ item, glyph: glyphFor(item) })
+const baseRows = computed(() => baseComponents.value.map(toGlyphRow))
+const businessRows = computed(() => businessComponents.value.map(toGlyphRow))
+const detailGlyph = computed(() => glyphFor(detail.value?.basicInfo ?? {}))
 
 async function loadLookups() {
   const [systemData, categoryData] = await Promise.all([catalogApi.systems(), catalogApi.categories()])
@@ -178,10 +259,10 @@ async function clearFilters() {
 }
 
 async function copyCode(source: string) {
-  try {
-    await navigator.clipboard.writeText(source)
+  // 局域网 IP + http 属于非安全上下文，剪贴板 API 不可用，统一走兼容复制
+  if (await copyText(source)) {
     ElMessage.success('示例代码已复制')
-  } catch {
+  } else {
     ElMessage.warning('复制失败，请手动选择代码')
   }
 }
@@ -237,30 +318,40 @@ watch(
     <section class="docs-workbench page-container">
       <aside class="component-rail" :class="{ loading: loadingList }">
         <div class="rail-head"><div><h2>组件列表</h2><p>{{ total }} 个结果</p></div></div>
-        <div v-if="baseComponents.length" class="rail-group">
-          <header><span>基础组件</span><b>{{ baseComponents.length }}</b></header>
+        <div v-if="baseRows.length" class="rail-group">
+          <header><span>基础组件</span><b>{{ baseRows.length }}</b></header>
           <button
-            v-for="item in baseComponents"
+            v-for="{ item, glyph } in baseRows"
             :key="item.id"
             type="button"
             :class="{ active: selectedCode === item.code }"
+            :aria-current="selectedCode === item.code ? 'true' : undefined"
+            :title="`${item.name} · ${item.code} · ${item.categoryName}`"
             @click="selectComponent(item)"
           >
-            <span class="rail-icon"><component :is="iconFor(item.code)" :size="17" /></span>
+            <span class="rail-icon" :class="typeGlyphClass(item.componentType)">
+              <component :is="glyph.icon" v-if="glyph.icon" :size="17" />
+              <b v-else class="glyph-letter">{{ glyph.text }}</b>
+            </span>
             <span>{{ item.name }}</span>
             <IconChevronRight :size="15" />
           </button>
         </div>
-        <div v-if="businessComponents.length" class="rail-group">
-          <header><span>业务组件</span><b>{{ businessComponents.length }}</b></header>
+        <div v-if="businessRows.length" class="rail-group">
+          <header><span>业务组件</span><b>{{ businessRows.length }}</b></header>
           <button
-            v-for="item in businessComponents"
+            v-for="{ item, glyph } in businessRows"
             :key="item.id"
             type="button"
             :class="{ active: selectedCode === item.code }"
+            :aria-current="selectedCode === item.code ? 'true' : undefined"
+            :title="`${item.name} · ${item.code} · ${item.categoryName}`"
             @click="selectComponent(item)"
           >
-            <span class="rail-icon business"><component :is="iconFor(item.code)" :size="17" /></span>
+            <span class="rail-icon" :class="typeGlyphClass(item.componentType)">
+              <component :is="glyph.icon" v-if="glyph.icon" :size="17" />
+              <b v-else class="glyph-letter">{{ glyph.text }}</b>
+            </span>
             <span>{{ item.name }}</span>
             <IconChevronRight :size="15" />
           </button>
@@ -271,7 +362,10 @@ watch(
       <article class="document-canvas">
         <template v-if="detail">
           <header class="component-title">
-            <div class="title-icon"><component :is="iconFor(detail.basicInfo.code)" :size="28" /></div>
+            <div class="title-icon" :class="typeGlyphClass(detail.basicInfo.componentType)">
+              <component :is="detailGlyph.icon" v-if="detailGlyph.icon" :size="28" />
+              <b v-else class="glyph-letter">{{ detailGlyph.text }}</b>
+            </div>
             <div class="title-copy">
               <div><h1>{{ detail.basicInfo.name }}</h1><span class="type-pill">{{ detail.basicInfo.componentType === 'BASE' ? '基础组件' : '业务组件' }}</span><span class="status-pill">已发布</span></div>
               <p>{{ detail.basicInfo.code }} · {{ detail.basicInfo.versionNo }}</p>
@@ -284,7 +378,7 @@ watch(
             <span><small>维护人</small><b>{{ detail.basicInfo.maintainerName }}</b></span>
           </div>
 
-          <section id="overview" class="doc-section"><h2>组件简介</h2><p>{{ detail.basicInfo.summary }}</p><div class="usage-note"><b>使用建议</b><span>{{ detail.basicInfo.usageGuide }}</span></div><div v-if="detail.basicInfo.accessibilityGuide || detail.basicInfo.compatibilityGuide" class="documentation-notes"><article v-if="detail.basicInfo.accessibilityGuide"><b>无障碍说明</b><p>{{ detail.basicInfo.accessibilityGuide }}</p></article><article v-if="detail.basicInfo.compatibilityGuide"><b>兼容性说明</b><p>{{ detail.basicInfo.compatibilityGuide }}</p></article></div></section>
+          <section id="overview" class="doc-section"><h2>组件简介</h2><p>{{ detail.basicInfo.summary }}</p><div class="usage-note"><b>使用建议</b><MarkdownContent :source="detail.basicInfo.usageGuide" empty-text="暂无使用说明" /></div><div v-if="detail.basicInfo.accessibilityGuide || detail.basicInfo.compatibilityGuide" class="documentation-notes"><article v-if="detail.basicInfo.accessibilityGuide"><b>无障碍说明</b><MarkdownContent :source="detail.basicInfo.accessibilityGuide" /></article><article v-if="detail.basicInfo.compatibilityGuide"><b>兼容性说明</b><MarkdownContent :source="detail.basicInfo.compatibilityGuide" /></article></div></section>
 
           <DynamicComponentPreview
             v-if="detail.preview"

@@ -183,6 +183,65 @@ describe('previewModuleResolver', () => {
     expect(() => runtime.previewResolveModule(files, '@/hooks/useMissing', [])).toThrow(/没有关联文件/)
   })
 
+  it('finds the repository file behind a relative import resolved from the sandbox root', async () => {
+    const runtime = loadRuntime()
+    // 示例被注入成 example-1.vue，loader 会把 ./HubButton.vue 解析成不带目录的裸文件名
+    const scope = {
+      'src/components/HubButton.vue': '<template><button class="hub">{{ label }}</button></template>',
+      'example-1.vue': '<template><HubButton label="提交申请" /></template>',
+    }
+    expect(runtime.previewFindKey(scope, 'HubButton.vue')).toBe('src/components/HubButton.vue')
+    const notes: string[] = []
+    const resolved = await resolve(runtime, 'HubButton.vue', notes, scope)
+    expect(resolved.type).toBe('.vue')
+    expect(resolved.content).toContain('hub')
+    expect(notes).toEqual([])
+  })
+
+  it('does not guess a bare file name when the package holds several matches', () => {
+    const runtime = loadRuntime()
+    const ambiguous = { 'src/a/Card.vue': 'a', 'src/b/Card.vue': 'b' }
+    expect(runtime.previewFindKey(ambiguous, 'Card.vue')).toBeNull()
+  })
+
+  it('reports a bare source file missing from the package as a missing related file', () => {
+    const runtime = loadRuntime()
+    const notes: string[] = []
+    const scope = { 'index.vue': '<template><div /></template>' }
+    const module = runtime.previewResolveModule(scope, 'HubButton.vue', notes)
+    expect(module.type).toBe('.mjs')
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toContain('HubButton.vue')
+    // 这是仓库内文件缺失，不是沙箱没有预置的企业依赖
+    expect(notes[0]).toContain('关联文件')
+  })
+
+  it('strips TypeScript assertions inside template expressions', async () => {
+    const runtime = loadRuntime()
+    const notes: string[] = []
+    const scope = {
+      'src/components/UserTable/index.vue': [
+        '<script setup lang="ts">',
+        'const emit = defineEmits<{ edit: [row: UserRecord] }>()',
+        '</script>',
+        '<template>',
+        '  <p>Used as table</p>',
+        "  <button @click=\"emit('edit', row as UserRecord)\">查看</button>",
+        '  <span :title="(row as UserRecord).name">{{ row as UserRecord }}</span>',
+        '</template>',
+      ].join('\n'),
+    }
+    const resolved = await resolve(runtime, 'src/components/UserTable/index.vue', notes, scope)
+    // 模板表达式里的断言必须去掉，否则模板编译器会报 Unexpected token
+    expect(resolved.content).not.toContain('row as UserRecord')
+    expect(resolved.content).toContain("emit('edit', row)")
+    expect(resolved.content).toContain(':title="(row).name"')
+    // 模板文本与脚本里的 TS 泛型不能被误伤
+    expect(resolved.content).toContain('Used as table')
+    expect(resolved.content).toContain('defineEmits<{ edit: [row: UserRecord] }>()')
+    expect(notes).toEqual([])
+  })
+
   it('resolves relative paths from the importing file', () => {
     const runtime = loadRuntime()
     expect(runtime.previewResolveRelative('src/components/Button/index.vue', '../../hooks/useClick')).toBe('src/hooks/useClick')

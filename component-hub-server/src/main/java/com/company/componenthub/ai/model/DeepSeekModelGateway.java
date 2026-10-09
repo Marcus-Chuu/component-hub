@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongArray;
 
@@ -38,6 +39,22 @@ public class DeepSeekModelGateway implements ModelGateway {
      * 默认系统提示词资源路径
      */
     private static final String DEFAULT_SYSTEM_PROMPT_PATH = "classpath:prompt/system-prompt.txt";
+
+    /**
+     * 默认模型编码：V4.1 Flash
+     */
+    private static final String DEFAULT_MODEL = "deepseek-flash";
+
+    /**
+     * 可选模型编码：V4 Pro
+     */
+    private static final String PRO_MODEL = "deepseek-v4-pro";
+
+    /**
+     * 需要显式关闭思考模式的模型：这两个 V4 模型默认开启思考，输出会进入 reasoning_content，
+     * 而现有 Spring AI 工具调用链不读取该字段，会导致解析结果为空
+     */
+    private static final Set<String> THINKING_DISABLED_MODELS = Set.of(DEFAULT_MODEL, PRO_MODEL);
 
     /**
      * OpenAI 接口基础地址
@@ -93,7 +110,7 @@ public class DeepSeekModelGateway implements ModelGateway {
     public DeepSeekModelGateway(AiModelProperties properties, ResourceLoader resourceLoader, RepoFileReader repoFileReader,
                                 @Value("${spring.ai.openai.base-url}") String baseUrl,
                                 @Value("${spring.ai.openai.api-key:}") String legacyApiKey,
-                                @Value("${spring.ai.openai.chat.options.model:deepseek-chat}") String legacyModel,
+                                @Value("${spring.ai.openai.chat.options.model:deepseek-flash}") String legacyModel,
                                 @Value("${component-hub.ai.api-key-placeholder:replace-with-your-deepseek-api-key}") String placeholder) {
         this.baseUrl = baseUrl;
         this.models = configuredModels(properties, legacyModel);
@@ -147,7 +164,7 @@ public class DeepSeekModelGateway implements ModelGateway {
             try {
                 String userPrompt = "引导说明：" + (guidance == null ? "无" : guidance) + "\n\n组件上下文：\n" + context;
                 String content = keyClients.get(index).client().prompt()
-                        .options(OpenAiChatOptions.builder().model(selectedModel).temperature(0.2).build())
+                        .options(chatOptions(selectedModel))
                         .system(systemPrompt).user(userPrompt).call().content();
                 activeKeyIndex.set(index);
                 log.info("模型调用成功：model={}，Key[{}]，耗时 {} ms", selectedModel, index,
@@ -249,10 +266,24 @@ public class DeepSeekModelGateway implements ModelGateway {
             result.putIfAbsent(code, new ModelOption(code, name));
         }
         if (result.isEmpty()) {
-            String fallback = legacyModel == null || legacyModel.isBlank() ? "deepseek-chat" : legacyModel.trim();
+            String fallback = legacyModel == null || legacyModel.isBlank() ? DEFAULT_MODEL : legacyModel.trim();
             result.put(fallback, new ModelOption(fallback, fallback));
         }
         return List.copyOf(result.values());
+    }
+
+    /**
+     * description : 构造单次调用参数；V4 系列显式关闭思考模式，保持现有工具调用链兼容
+     *
+     * @param model 模型编码
+     * @return 调用参数
+     */
+    static OpenAiChatOptions chatOptions(String model) {
+        var builder = OpenAiChatOptions.builder().model(model).temperature(0.2);
+        if (THINKING_DISABLED_MODELS.contains(model)) {
+            builder.extraBody(Map.of("thinking", Map.of("type", "disabled")));
+        }
+        return builder.build();
     }
 
     /**

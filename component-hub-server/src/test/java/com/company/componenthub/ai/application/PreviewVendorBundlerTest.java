@@ -59,6 +59,8 @@ class PreviewVendorBundlerTest {
      */
     private static PreviewBundleProperties properties() {
         PreviewBundleProperties properties = new PreviewBundleProperties();
+        properties.setTrustedBuildEnvironment(true);
+        properties.setInstallDependencies(false);
         properties.setTimeout(Duration.ofSeconds(30));
         return properties;
     }
@@ -130,8 +132,10 @@ class PreviewVendorBundlerTest {
     @Test
     void reportsInstallFailureAndKeepsStubs(@TempDir Path root) throws IOException {
         Files.writeString(root.resolve("package.json"), "{\"name\":\"demo\"}", StandardCharsets.UTF_8);
+        PreviewBundleProperties properties = properties();
+        properties.setInstallDependencies(true);
 
-        var result = bundler(properties(), (command, work, stdin, stdout, stderr, timeout) -> {
+        var result = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> {
             Files.writeString(stderr, "npm ERR! network timeout", StandardCharsets.UTF_8);
             return 1;
         }).enrich(preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>")), root);
@@ -219,6 +223,27 @@ class PreviewVendorBundlerTest {
     }
 
     @Test
+    void countsFailedAttemptsAgainstTheSpecifierLimit(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        List<String> attemptedSpecifiers = new ArrayList<>();
+        PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
+            attemptedSpecifiers.add(command.stream()
+                    .filter(item -> item.startsWith("--sourcefile="))
+                    .findFirst().orElseThrow().substring("--sourcefile=".length()));
+            return 1;
+        };
+        PreviewBundleProperties properties = properties();
+        properties.setMaxSpecifiers(1);
+
+        var result = bundler(properties, runner).enrich(preview(Map.of(
+                "src/Widget.vue", "<script>import a from 'pkg-a'; import b from 'pkg-b'</script>")), root);
+
+        assertThat(attemptedSpecifiers).containsExactly("pkg-a");
+        assertThat(result.warnings()).anyMatch(item -> item.contains("pkg-a") && item.contains("打包失败"));
+        assertThat(result.warnings()).anyMatch(item -> item.contains("最多打包 1 个第三方依赖") && item.contains("pkg-b"));
+    }
+
+    @Test
     void rewritesSandboxWarningsAfterBundling(@TempDir Path root) throws IOException {
         prepareRepository(root, shimName());
         PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
@@ -265,18 +290,60 @@ class PreviewVendorBundlerTest {
     }
 
     @Test
+    void refusesRepositoryCommandsWithoutTrustedBuildEnvironment(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        PreviewBundleProperties properties = properties();
+        properties.setTrustedBuildEnvironment(false);
+        var original = preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>"));
+
+        var result = bundler(properties,
+                (command, work, stdin, stdout, stderr, timeout) -> { throw new AssertionError("不应执行仓库命令"); })
+                .enrich(original, root);
+
+        assertThat(result.files()).isEqualTo(original.files());
+        assertThat(result.warnings()).anyMatch(item -> item.contains("服务端依赖构建未启用"));
+    }
+
+    @Test
+    void validatesDependencySignatureEvenWhenNodeModulesAlreadyExists(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        Files.writeString(root.resolve("package.json"), "{\"name\":\"demo\"}", StandardCharsets.UTF_8);
+        List<List<String>> invocations = new ArrayList<>();
+        PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {
+            invocations.add(command);
+            if (command.stream().anyMatch(item -> item.equals("ci") || item.equals("install"))) return 0;
+            writeBundle(command, "export default 1\n");
+            return 0;
+        };
+        PreviewBundleProperties properties = properties();
+        properties.setInstallDependencies(true);
+        var bundler = bundler(properties, runner);
+        var source = preview(Map.of("src/Widget.vue", "<script>import x from 'lodash-es'</script>"));
+
+        bundler.enrich(source, root);
+        bundler.enrich(source, root);
+
+        long installs = invocations.stream()
+                .filter(command -> command.stream().anyMatch(item -> item.equals("ci") || item.equals("install")))
+                .count();
+        assertThat(installs).isEqualTo(1);
+        assertThat(invocations).hasSize(3);
+    }
+
+    @Test
     void bundlesARealPackageWithTheRepositoryToolchain() throws IOException {
         Path repository = Path.of("..", "component-hub-web").toAbsolutePath().normalize();
         Path executable = repository.resolve(shimName());
         assumeTrue(Files.isRegularFile(executable), "本机没有可用的 esbuild，跳过真实打包校验");
-        assumeTrue(Files.isDirectory(repository.resolve("node_modules/axios")), "本机没有 axios 依赖，跳过真实打包校验");
+        assumeTrue(Files.isDirectory(repository.resolve("node_modules/pinia")), "本机没有 pinia 依赖，跳过真实打包校验");
 
-        var result = bundler(properties(), new ProcessPreviewCommandRunner()).enrich(
-                preview(Map.of("src/Widget.vue", "<script>import axios from 'axios'</script>")), repository);
+        PreviewBundleProperties properties = properties();
+        var result = bundler(properties, new ProcessPreviewCommandRunner(properties)).enrich(
+                preview(Map.of("src/Widget.vue", "<script>import { defineStore } from 'pinia'</script>")), repository);
 
-        String bundle = result.files().get(PreviewVendorBundler.vendorKey("axios"));
+        String bundle = result.files().get(PreviewVendorBundler.vendorKey("pinia"));
         assertThat(bundle).isNotNull();
-        assertThat(bundle).contains("export");
+        assertThat(bundle).contains("defineStore");
         assertThat(bundle.length()).isGreaterThan(1024);
         assertThat(result.warnings()).isEmpty();
     }

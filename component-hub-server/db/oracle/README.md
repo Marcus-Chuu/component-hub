@@ -10,7 +10,9 @@ db/oracle/
 │   ├── rollback.sql    回退脚本：清空全部表与序列（内网重装用）
 │   └── schema.sql      建表结构、约束、序列、触发器、索引，含表与字段注释，末尾含序列完整性修复
 └── dml/
-    └── seed-data.sql   测试数据：部门、系统、分类、组件及属性/事件/示例、角色、用户、用户角色
+    ├── seed-data.sql   初始演示数据（仅新建测试环境人工执行）
+    ├── reset-test-business-data.sql     事务备份后清理测试业务数据，保留基础配置
+    └── restore-test-business-data.sql   在空业务库中恢复对应备份
 ```
 
 ## 执行顺序

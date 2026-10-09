@@ -21,6 +21,7 @@ class PreviewDependencyInstallerTest {
      */
     private static PreviewBundleProperties properties() {
         PreviewBundleProperties properties = new PreviewBundleProperties();
+        properties.setTrustedBuildEnvironment(true);
         properties.setInstallTimeout(Duration.ofSeconds(30));
         return properties;
     }
@@ -43,20 +44,23 @@ class PreviewDependencyInstallerTest {
 
         Path npmCi = Files.createTempDirectory("installer-npm-ci");
         prepareRepository(npmCi, "package-lock.json");
-        assertThat(installer.installCommand(npmCi).getLast()).isEqualTo("ci");
+        assertThat(installer.installCommand(npmCi)).containsExactly(
+                System.getProperty("os.name", "").toLowerCase().contains("win") ? "npm.cmd" : "npm",
+                "ci", "--ignore-scripts");
 
         Path npmInstall = Files.createTempDirectory("installer-npm-install");
         prepareRepository(npmInstall, null);
-        assertThat(installer.installCommand(npmInstall).getLast()).isEqualTo("install");
+        assertThat(installer.installCommand(npmInstall)).contains("install", "--ignore-scripts");
 
         Path pnpm = Files.createTempDirectory("installer-pnpm");
         prepareRepository(pnpm, "pnpm-lock.yaml");
-        assertThat(installer.installCommand(pnpm)).contains("--frozen-lockfile");
+        assertThat(installer.installCommand(pnpm)).contains("--frozen-lockfile", "--ignore-scripts");
         assertThat(installer.installCommand(pnpm).getFirst()).contains("pnpm");
 
         Path yarn = Files.createTempDirectory("installer-yarn");
         prepareRepository(yarn, "yarn.lock");
         assertThat(installer.installCommand(yarn).getFirst()).contains("yarn");
+        assertThat(installer.installCommand(yarn)).contains("--ignore-scripts");
     }
 
     @Test
@@ -66,7 +70,7 @@ class PreviewDependencyInstallerTest {
         var installer = new PreviewDependencyInstaller(properties, (command, work, stdin, stdout, stderr, timeout) -> 0);
 
         assertThat(installer.installCommand(root))
-                .containsExactly("npm", "install", "--registry", "http://npm.intranet/repository/npm/");
+                .containsExactly("npm", "install", "--registry", "http://npm.intranet/repository/npm/", "--ignore-scripts");
     }
 
     @Test
@@ -121,5 +125,28 @@ class PreviewDependencyInstallerTest {
         var installer = new PreviewDependencyInstaller(properties, (command, work, stdin, stdout, stderr, timeout) -> 0);
 
         assertThat(installer.ensure(root)).anyMatch(item -> item.contains("已关闭自动安装"));
+    }
+
+    @Test
+    void reusesExistingDependenciesWhenAutoInstallIsDisabled(@TempDir Path root) throws IOException {
+        Files.createDirectories(root.resolve("node_modules"));
+        PreviewBundleProperties properties = properties();
+        properties.setInstallDependencies(false);
+        var installer = new PreviewDependencyInstaller(properties,
+                (command, work, stdin, stdout, stderr, timeout) -> { throw new AssertionError("不应执行安装命令"); });
+
+        assertThat(installer.ensure(root)).isEmpty();
+    }
+
+    @Test
+    void refusesInstallOutsideTrustedBuildEnvironment(@TempDir Path root) throws IOException {
+        prepareRepository(root, "package-lock.json");
+        PreviewBundleProperties properties = properties();
+        properties.setTrustedBuildEnvironment(false);
+        var installer = new PreviewDependencyInstaller(properties,
+                (command, work, stdin, stdout, stderr, timeout) -> { throw new AssertionError("不应执行安装命令"); });
+
+        assertThat(installer.ensure(root)).anyMatch(item -> item.contains("禁止自动执行"));
+        assertThat(root.resolve("node_modules")).doesNotExist();
     }
 }

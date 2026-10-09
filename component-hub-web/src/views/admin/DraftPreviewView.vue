@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { IconArrowLeft, IconCode } from '@tabler/icons-vue'
 import { adminApi, type ComponentDetail } from '../../api/admin'
 import DynamicComponentPreview from '../../components/DynamicComponentPreview.vue'
+import MarkdownContent from '../../components/MarkdownContent.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,9 +29,9 @@ onMounted(async () => { detail.value = await adminApi.component(Number(route.par
         :events="detail.events"
         :slots="detail.slots"
       />
-      <h3>使用说明</h3><p>{{ detail.basicInfo.usageGuide || '暂无使用说明' }}</p>
-      <h3>无障碍说明</h3><p>{{ detail.basicInfo.accessibilityGuide || '暂无无障碍说明' }}</p>
-      <h3>兼容性说明</h3><p>{{ detail.basicInfo.compatibilityGuide || '暂无兼容性说明' }}</p>
+      <section class="documentation-block"><h3>使用说明</h3><MarkdownContent :source="detail.basicInfo.usageGuide" empty-text="暂无使用说明" /></section>
+      <section class="documentation-block"><h3>无障碍说明</h3><MarkdownContent :source="detail.basicInfo.accessibilityGuide" empty-text="暂无无障碍说明" /></section>
+      <section class="documentation-block"><h3>兼容性说明</h3><MarkdownContent :source="detail.basicInfo.compatibilityGuide" empty-text="暂无兼容性说明" /></section>
 
       <h3>Attributes</h3>
       <table><thead><tr><th>属性名</th><th>说明</th><th>类型</th><th>默认值</th><th>必填</th></tr></thead><tbody><tr v-for="item in detail.props" :key="item.name"><td>{{ item.name }}</td><td>{{ item.description }}</td><td>{{ item.dataType }}</td><td>{{ item.defaultValue }}</td><td>{{ item.required ? '是' : '否' }}</td></tr></tbody></table>

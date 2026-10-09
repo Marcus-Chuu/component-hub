@@ -9,6 +9,12 @@
          where upper(code) = upper(#{code}) and deleted = 0
     </select>
 
+    <select id="findVersionByCode" resultType="java.lang.String">
+        select version_no
+          from component
+         where upper(code) = upper(#{code}) and deleted = 0
+    </select>
+
     <select id="findLastSuccessCommit" resultType="java.lang.String">
         select commit_id
           from (
@@ -22,9 +28,45 @@
 
     <insert id="insertLog">
         insert into auto_draft_log
-            (id, system_id, commit_id, status, component_count, error_message, created_by, updated_by)
+            (id, system_id, commit_id, status, component_count, skipped_count, error_message, created_by, updated_by)
         values
             (seq_auto_draft_log.nextval, #{systemId}, #{commitId}, #{status}, #{componentCount},
-             #{errorMessage}, #{userId}, #{userId})
+             #{skippedCount}, #{errorMessage}, #{userId}, #{userId})
     </insert>
+
+    <sql id="logColumns">
+        l.id, l.system_id, s.name as system_name, l.commit_id, l.status,
+        l.component_count, l.skipped_count, l.error_message,
+        to_char(l.created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at
+    </sql>
+
+    <sql id="logScope">
+        from auto_draft_log l
+        join biz_system s on s.id = l.system_id
+        <where>
+            s.deleted = 0
+            <if test="departmentId != null">
+                and s.dept_id = #{departmentId}
+            </if>
+        </where>
+    </sql>
+
+    <select id="countLogs" resultType="long">
+        select count(*)
+        <include refid="logScope"/>
+    </select>
+
+    <select id="findLogs" resultType="com.company.componenthub.ai.dto.AutoDraftDtos$LogItem">
+        select *
+          from (
+                select paged_rows.*, rownum as rn
+                  from (
+                        select <include refid="logColumns"/>
+                        <include refid="logScope"/>
+                        order by l.id desc
+                       ) paged_rows
+                 where rownum &lt;= #{offset} + #{pageSize}
+               )
+         where rn &gt; #{offset}
+    </select>
 </mapper>

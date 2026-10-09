@@ -7,22 +7,47 @@ import org.springframework.core.io.DefaultResourceLoader;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class DeepSeekModelGatewayTest {
     @Test
     void exposesOnlyEnabledConfiguredModels() {
         AiModelProperties properties = new AiModelProperties();
-        AiModelProperties.ModelOption chat = option("model-chat", "Chat", true);
+        AiModelProperties.ModelOption flash = option("deepseek-flash", "DeepSeek V4.1 Flash", true);
+        AiModelProperties.ModelOption pro = option("deepseek-v4-pro", "DeepSeek V4 Pro", true);
         AiModelProperties.ModelOption disabled = option("model-disabled", "Disabled", false);
-        properties.setModels(List.of(chat, disabled));
+        properties.setModels(List.of(flash, pro, disabled));
         properties.setApiKeys(List.of("key-1", "key-2"));
 
         DeepSeekModelGateway gateway = new DeepSeekModelGateway(properties, new DefaultResourceLoader(), new RepoFileReader(),
                 "https://model.example", "key-1", "legacy-model", "placeholder");
 
-        assertThat(gateway.models()).containsExactly(new ModelGateway.ModelOption("model-chat", "Chat"));
-        assertThat(gateway.defaultModelName()).isEqualTo("model-chat");
+        assertThat(gateway.models()).containsExactly(
+                new ModelGateway.ModelOption("deepseek-flash", "DeepSeek V4.1 Flash"),
+                new ModelGateway.ModelOption("deepseek-v4-pro", "DeepSeek V4 Pro"));
+        assertThat(gateway.defaultModelName()).isEqualTo("deepseek-flash");
         assertThat(gateway.check().available()).isTrue();
+        assertThatIllegalArgumentException().isThrownBy(() -> gateway.generate("source", "", "deepseek-chat"));
+        assertThatIllegalArgumentException().isThrownBy(() -> gateway.generate("source", "", "deepseek-reasoner"));
+    }
+
+    @Test
+    void blankModelConfigurationFallsBackToFlash() {
+        var gateway = new DeepSeekModelGateway(new AiModelProperties(), new DefaultResourceLoader(), new RepoFileReader(),
+                "https://model.example", "", "  ", "placeholder");
+        assertThat(gateway.defaultModelName()).isEqualTo("deepseek-flash");
+        assertThat(gateway.models()).extracting(ModelGateway.ModelOption::code).containsExactly("deepseek-flash");
+    }
+
+    @Test
+    void v4OptionsUseTheExactModelIdAndDisableThinkingForToolCompatibility() {
+        for (String model : List.of("deepseek-flash", "deepseek-v4-pro")) {
+            var options = DeepSeekModelGateway.chatOptions(model);
+            assertThat(options.getModel()).isEqualTo(model);
+            assertThat(options.getTemperature()).isEqualTo(0.2);
+            assertThat(options.getExtraBody()).containsEntry("thinking", java.util.Map.of("type", "disabled"));
+        }
+        assertThat(DeepSeekModelGateway.chatOptions("enterprise-model").getExtraBody()).isNullOrEmpty();
     }
 
     @Test

@@ -8,6 +8,7 @@ export const useUserStore = defineStore('user', () => {
   const token = ref(localStorage.getItem(TOKEN_STORAGE_KEY) || '')
   const authenticated = computed(() => Boolean(token.value && profile.value))
   const canManage = computed(() => profile.value?.roles.some((role) => role === 'ADMIN' || role === 'MAINTAINER') ?? false)
+  const isAdmin = computed(() => profile.value?.roles.includes('ADMIN') ?? false)
 
   async function login(employeeNo: string, password: string) {
     const result = await authApi.login(employeeNo, password)
@@ -16,5 +17,5 @@ export const useUserStore = defineStore('user', () => {
     localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile.value))
   }
   function logout() { token.value = ''; profile.value = null; localStorage.removeItem(TOKEN_STORAGE_KEY); localStorage.removeItem(PROFILE_STORAGE_KEY) }
-  return { profile, token, authenticated, canManage, login, logout }
+  return { profile, token, authenticated, canManage, isAdmin, login, logout }
 })

@@ -143,6 +143,7 @@ public class PreviewDependencyInstaller {
         if (Files.isRegularFile(workTree.resolve("yarn.lock"))) {
             List<String> command = new ArrayList<>(List.of(windows ? "yarn.cmd" : "yarn", "install"));
             command.add("--frozen-lockfile");
+            command.add("--ignore-scripts");
             return command;
         }
         List<String> command = new ArrayList<>(List.of(windows ? "npm.cmd" : "npm"));

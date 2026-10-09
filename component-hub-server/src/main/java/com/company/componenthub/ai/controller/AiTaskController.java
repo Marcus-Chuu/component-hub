@@ -57,6 +57,17 @@ public class AiTaskController {
         return ApiResponse.success(service.createRepositoryTask(request));
     }
 
+    /** 上传组件文件，自动定位仓库入口并创建仓库解析任务。 */
+    @PostMapping(value = "/repository/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<AiDtos.TaskCreated> repositoryUpload(@RequestParam Long systemId,
+                                                          @RequestParam String componentType,
+                                                          @RequestParam(required = false) String branch,
+                                                          @RequestParam(required = false) String modelName,
+                                                          @RequestParam(required = false) String guidance,
+                                                          @RequestPart("file") MultipartFile file) {
+        return ApiResponse.success(service.createRepositoryUploadTask(systemId, componentType, branch, modelName, guidance, file));
+    }
+
     /**
      * description : 创建单文件解析任务
      *

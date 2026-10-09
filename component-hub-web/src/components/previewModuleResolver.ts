@@ -55,6 +55,20 @@ const previewIsAssetRequest = (value: string) => {
 const previewIsCodeFile = (key: string) => PREVIEW_CODE_EXTENSIONS
   .some((extension) => String(key).toLowerCase().endsWith(extension))
 
+/** 带源码扩展名的文件声明；样式与静态资源不在此列，它们缺失时按空模块降级 */
+const PREVIEW_SOURCE_EXTENSIONS = ['.vue', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']
+
+/**
+ * 判断声明是否为不带目录的裸源码文件名。
+ * 示例注入在沙箱根目录（example-1.vue），loader 会把它内部的 ./HubButton.vue
+ * 解析成 HubButton.vue，此时不能按外部包名去沙箱依赖里找。
+ */
+const previewIsBareSourceRequest = (value: string) => {
+  const clean = String(value || '')
+  if (!clean || clean.indexOf('/') >= 0) return false
+  return PREVIEW_SOURCE_EXTENSIONS.some((extension) => clean.toLowerCase().endsWith(extension))
+}
+
 /** 判断是否是可以直接注入 iframe 的原生样式 */
 const previewIsPlainStyle = (key: string) => String(key).toLowerCase().endsWith('.css')
 
@@ -163,6 +177,11 @@ const previewFindKey = (files: Record<string, string>, request: string) => {
       if (Object.prototype.hasOwnProperty.call(files, variant)) return variant
     }
   }
+  // 裸源码文件名来自示例的相对导入：按包内唯一同名文件补齐，绝不匹配包外文件
+  if (previewIsBareSourceRequest(clean)) {
+    const bare = previewMatchSuffix(files, clean)
+    if (bare) return bare
+  }
   if (clean.startsWith('@') || clean.startsWith('~')) {
     const segments = clean.split('/')
     for (let start = 0; start < segments.length; start++) {
@@ -177,6 +196,45 @@ const previewFindKey = (files: Record<string, string>, request: string) => {
 const previewTypeStub = (names: string[]) => names
   .map((name) => `type ${name} = { [key: string]: any };`)
   .join('\n')
+
+/** 去掉表达式里的 TS 类型断言（`row as UserRecord` / `value satisfies X`） */
+const previewStripTypeAssertions = (expression: string) => {
+  const text = String(expression || '')
+  let out = ''
+  let quote = ''
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      out += char
+      if (char === quote && text[index - 1] !== '\\') quote = ''
+      continue
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char
+      out += char
+      continue
+    }
+    if (char === ' ' || char === '\n' || char === '\t') {
+      const match = text.slice(index).match(/^\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*<[^<>]*>)?(?:\[\])?/)
+      if (match) {
+        index += match[0].length - 1
+        continue
+      }
+    }
+    out += char
+  }
+  return out
+}
+
+/**
+ * 去掉模板表达式里的 TS 类型断言。
+ * 沙箱模板编译器固定使用 mode:module 且拿不到 expressionPlugins，`{{ row as X }}` 会直接编译失败，
+ * 只在插值与指令/绑定属性的取值里处理，避免动到模板文本。
+ */
+const previewStripTemplateTypeAssertions = (source: string) => String(source || '')
+  .replace(/\{\{([\s\S]*?)\}\}/g, (whole: string, expression: string) => '{{' + previewStripTypeAssertions(expression) + '}}')
+  .replace(/((?:[:@#]|v-)[\w:.-]*\s*=\s*)(["'])([\s\S]*?)\2/g,
+    (whole: string, head: string, quote: string, value: string) => head + quote + previewStripTypeAssertions(value) + quote)
 
 /** 从 import 子句里取出被引入的类型名 */
 const previewTypeNames = (clause: string) => String(clause || '')
@@ -281,7 +339,12 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
       previewNote(notes, key + '（沙箱不支持编译该文件类型，相关逻辑不会生效）')
       return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
     }
-    if (previewIsCodeFile(key)) return previewModule(previewModuleType(key), previewInlineTypeImports(source, key, files))
+    if (previewIsCodeFile(key)) {
+      const code = previewInlineTypeImports(source, key, files)
+      // 模板表达式里的 TS 断言会让沙箱模板编译器直接语法报错
+      return previewModule(previewModuleType(key), key.toLowerCase().endsWith('.vue')
+        ? previewStripTemplateTypeAssertions(code) : code)
+    }
     return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
   }
   if (previewIsLocalRequest(raw, files)) {
@@ -294,6 +357,11 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   if (vendor) return previewModule('.mjs', String(files[vendor]))
   const name = previewPackageName(clean)
   if (PREVIEW_VENDOR_MODULES.indexOf(name) >= 0) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default {};')
+  // 裸源码文件名是仓库内关联文件，缺失时要说清是预览包不全，而不是沙箱没预置企业依赖
+  if (previewIsBareSourceRequest(clean)) {
+    previewNote(notes, clean + '（预览包中没有这个关联文件，相关逻辑不会生效；重新解析组件可尝试按 import 关系补齐）')
+    return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
+  }
   previewNote(notes, name + '（预览沙箱未预置该依赖，相关逻辑不会生效；重新解析组件可尝试服务端打包）')
   return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
 }

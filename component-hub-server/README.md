@@ -30,7 +30,7 @@ Component Hub Server 是“企业组件资产中心”的后端服务，提供�
 | 数据库 | Oracle 11g 兼容基线；本机 Oracle AI Database 26ai Free | 业务数据、AI 任务、审计和统计数据持久化 |
 | JDBC 驱动 | Oracle `ojdbc11` 23.26.2.0.0 | Oracle JDBC 连接 |
 | AI 客户端 | Spring AI 1.1.7 OpenAI Starter | 调用 OpenAI 兼容的模型服务 |
-| 默认模型 | DeepSeek `deepseek-chat` | 生成结构化组件文档草稿 |
+| 默认模型 | DeepSeek V4.1 Flash `deepseek-flash` | 生成结构化组件文档草稿，可选 V4 Pro `deepseek-v4-pro` |
 | Git | JGit 6.10 | 仓库检测、克隆、更新、分支切换和提交号读取 |
 | 文件解析 | Apache Tika 3.2.3 | 单文件内容识别与文本抽取 |
 | API 文档 | Springdoc OpenAPI 2.8.17 | Swagger UI 和 OpenAPI JSON |
@@ -274,7 +274,8 @@ $env:NLS_LANG = "SIMPLIFIED CHINESE_CHINA.AL32UTF8"
 | --- | --- | --- |
 | `COMPONENT_VIEW_DAILY` | 组件每日浏览统计 | 以组件和日期唯一，辅助趋势分析 |
 | `AUDIT_LOG` | 关键操作审计 | 保存用户、动作、目标、结果、TraceId 和简要信息 |
-| `AUTO_DRAFT_LOG` | 自动草稿执行日志 | 保存系统、Git 提交号、执行状态、生成数量和错误摘要 |
+| `AUTO_DRAFT_LOG` | 自动草稿执行日志 | 保存系统、Git 提交号、执行状态、生成数量、跳过的非组件文件数量和错误摘要 |
+| `AUTO_DRAFT_SETTING` | 自动草稿定时扫描开关 | 单行配置（主键固定为 1），管理端页面可运行时切换，配置文件的 `enabled` 只作为初始值 |
 
 ### 6.3 通用字段
 
@@ -309,6 +310,13 @@ AI 解析遵循“**仓库优先，单文件兜底**”：
 - 无论模型生成还是规则兜底，结果都只是草稿，必须由维护者检查后才能发布。
 
 ### 7.2 仓库解析流程
+
+AI 组件解析页面的仓库模式通过点击上传选择组件入口，不需要手工填写路径。
+上传文件后，服务端按文件名和源码内容在所选分支中唯一匹配入口，再读取仓库中的 import 关联依赖。
+Windows 与 Linux 的换行差异以及 UTF-8 BOM 不影响匹配；本地未提交的修改需要先同步到所选分支。
+若没有匹配项，或存在多个同名且内容相同的入口，任务会给出明确提示，也可改用单文件上传。
+上传接口为 `POST /api/admin/ai/tasks/repository/upload`（multipart），参数为
+`systemId`、`componentType`、`branch`、`modelName`、`guidance` 和 `file`；旧路径接口保留兼容已有调用方。
 
 ```mermaid
 flowchart TD
@@ -367,7 +375,8 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 
 调用策略：
 
-- 默认模型 `deepseek-chat`，温度 `0.2`。
+- 默认模型 `deepseek-flash`（V4.1 Flash），可选 `deepseek-v4-pro`（V4 Pro），温度 `0.2`。
+- 两个 V4 模型显式使用 `thinking.type=disabled`，避免默认思考模式要求回传 `reasoning_content` 与现有 Spring AI 仓库工具调用链不兼容；其他企业模型不附加此参数。
 - 单任务总超时默认 180 秒。
 - 模型最多尝试 2 次。
 - AI 解析页面只展示后端配置并启用的模型，API Key 不会下发到前端。
@@ -382,7 +391,27 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 
 动态预览不会让模型重新生成一个相似组件，而是编译 AI 读取到的真实 Vue SFC。前端通过 sandbox iframe 隔离 DOM、Cookie 和父页面脚本，只向沙箱传递 Props、Slots 和 Events 配置；首期预置 `vue`、`element-plus`，其他外部包会显示人工接入警告。源码包限制为 30 个文件、总计 1 MB，并随组件草稿事务保存。
 
-### 7.5 异步任务与 SSE
+### 7.5 预览第三方依赖构建
+
+预览需要用到仓库中的第三方包时，后端可安装仓库依赖并调用 esbuild，把浏览器可执行产物合并进预览包。由于仓库内容和 npm 依赖都不应视为可信输入，此能力默认拒绝执行外部命令：
+
+```yaml
+component-hub:
+  preview:
+    bundle:
+      enabled: true
+      trusted-build-environment: false
+      executable: ""
+      install-dependencies: true
+```
+
+- 默认 `trusted-build-environment=false`：组件本体仍可预览，未预置的第三方依赖按空实现降级并显示提示。
+- 只有服务部署在独立、低权限、可丢弃的构建容器或沙箱中时，才设置 `COMPONENT_HUB_PREVIEW_TRUSTED_BUILD_ENVIRONMENT=true`。该开关只是运维确认，不会自行创建隔离环境。
+- 生产环境建议通过 `COMPONENT_HUB_PREVIEW_BUNDLE_EXECUTABLE` 显式指定受控的 esbuild 绝对路径；留空时会探测仓库的 `node_modules/.bin/esbuild`。
+- npm、pnpm、yarn 和自定义安装命令都会附加 `--ignore-scripts`，子进程只继承必要环境变量，超时或线程中断时会强制回收进程树。
+- 不需要自动安装时设置 `install-dependencies=false`；已有 `node_modules` 仍可用于打包。开启自动安装后，`package.json` 或锁文件变化会使安装标记失效并重新安装。
+
+### 7.6 异步任务与 SSE
 
 AI 任务使用容量受限的线程池：
 
@@ -475,11 +504,11 @@ src/main/resources/application.yml
 component-hub:
   ai:
     models:
-      - code: model-chat
-        name: 企业通用模型
+      - code: deepseek-flash
+        name: DeepSeek V4.1 Flash
         enabled: true
-      - code: model-reasoner
-        name: 企业推理模型
+      - code: deepseek-v4-pro
+        name: DeepSeek V4 Pro
         enabled: true
     api-keys:
       - ${COMPONENT_HUB_AI_API_KEY}
@@ -502,9 +531,14 @@ COMPONENT_HUB_JWT_SECRET
 COMPONENT_HUB_AI_BASE_URL
 COMPONENT_HUB_AI_API_KEY
 COMPONENT_HUB_AI_MODEL
+COMPONENT_HUB_AI_MODEL_LABEL
+COMPONENT_HUB_AI_PRO_MODEL
+COMPONENT_HUB_AI_PRO_MODEL_LABEL
 COMPONENT_HUB_UPLOAD_DIR
 COMPONENT_HUB_REPOSITORY_CACHE_DIR
 ```
+
+默认 Flash / Pro 的 ID 分别为 `deepseek-flash` / `deepseek-v4-pro`。已有 `COMPONENT_HUB_AI_MODEL` 环境变量会覆盖默认值，升级部署时必须同步移除或替换旧模型 ID。模型选项由后端配置接口下发，无需在前端硬编码。
 
 生产启动前应确认：
 
@@ -637,6 +671,8 @@ $env:COMPONENT_HUB_AI_MODEL = "<内网模型名称>"
 $env:COMPONENT_HUB_UPLOAD_DIR = "D:/component-hub-data/uploads"
 $env:COMPONENT_HUB_REPOSITORY_CACHE_DIR = "D:/component-hub-data/repositories"
 $env:COMPONENT_HUB_LOG_PATH = "D:/component-hub-logs/component-hub"
+$env:COMPONENT_HUB_PREVIEW_TRUSTED_BUILD_ENVIRONMENT = "false"
+$env:COMPONENT_HUB_PREVIEW_BUNDLE_EXECUTABLE = "D:/tools/esbuild/esbuild.exe"
 ```
 
 ### 13.2 启动生产 Profile

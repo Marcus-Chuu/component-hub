@@ -169,6 +169,33 @@ class RepositoryImportGraphTest {
     }
 
     @Test
+    void preservesWildcardsAndCommentLikeTextInJsonStrings(@TempDir Path root) throws IOException {
+        write(root, "tsconfig.json", """
+                {
+                  // JSONC 注释与尾逗号需要支持，但字符串里的相同符号不能被删除。
+                  "compilerOptions": {
+                    "paths": {
+                      "@/*": ["src/*"],
+                      "@theme/*": ["src/theme/*"],
+                      "@literal/*": ["src/theme, }/*"],
+                    },
+                    "note": "literal // text /* not a comment */ and , }",
+                    "url": "https://example.com/docs",
+                  },
+                  "include": ["src/**/*.ts", "src/**/*.vue"],
+                }
+                """);
+        assertThat(RepositoryImportGraph.aliases(root))
+                .containsEntry("@/", "src/")
+                .containsEntry("@theme/", "src/theme/")
+                .containsEntry("@literal/", "src/theme, }/");
+        write(root, "src/theme/tokens.ts", "export const color = '#4d72ef';");
+        write(root, "src/Card.vue", "<script setup>import { color } from '@theme/tokens'</script><template><div /></template>");
+        assertThat(RepositoryImportGraph.resolve(root, root.resolve("src/Card.vue"), 1024 * 1024).packagedFiles())
+                .contains("src/theme/tokens.ts");
+    }
+
+    @Test
     void repositoryConfiguredAliasWinsOverDetectedConfig(@TempDir Path root) throws IOException {
         write(root, "tsconfig.json", "{ \"compilerOptions\": { \"paths\": { \"@theme/*\": [\"legacy/*\"] } } }");
         write(root, "src/theme/tokens.ts", "export const tokens = { color: '#2563eb' };\n");

@@ -9,6 +9,7 @@ import AiImportView from '../views/admin/AiImportView.vue'
 import CategoryManagementView from '../views/admin/CategoryManagementView.vue'
 import RepositoryManagementView from '../views/admin/RepositoryManagementView.vue'
 import DraftPreviewView from '../views/admin/DraftPreviewView.vue'
+import AutoScanView from '../views/admin/AutoScanView.vue'
 import ForbiddenView from '../views/status/ForbiddenView.vue'
 import { useUserStore } from '../stores/user'
 
@@ -31,6 +32,7 @@ const router = createRouter({
             { path: 'components/ai-import', name: 'admin-ai-import', component: AiImportView },
             { path: 'categories', name: 'admin-categories', component: CategoryManagementView },
             { path: 'system-repositories', name: 'admin-repositories', component: RepositoryManagementView },
+            { path: 'auto-scan', name: 'admin-auto-scan', component: AutoScanView },
           ],
         },
       ],

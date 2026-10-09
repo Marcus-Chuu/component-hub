@@ -5,7 +5,7 @@ Component Hub 是企业内部前端组件发现、阅读、录入和维护平台
 ## 技术栈
 
 - 后端：JDK 21、Spring Boot 3.5、Spring Security、MyBatis-Flex、Oracle、JGit、Apache Tika
-- AI：Spring AI OpenAI Starter、DeepSeek OpenAI 兼容接口，默认模型 `deepseek-chat`
+- AI：Spring AI OpenAI Starter、DeepSeek OpenAI 兼容接口，默认 DeepSeek V4.1 Flash（`deepseek-flash`），可选 V4 Pro（`deepseek-v4-pro`）
 - 前端：Vue 3、TypeScript、Pinia、Vue Router、Element Plus、Tabler Icons、Vite
 - 视觉基线：`prototype/artifacts/final/`
 
@@ -64,22 +64,50 @@ D:\Oracle\product\26ai\Oracle-Local-Installation.md
 
 `07-auto-draft-log.sql` 增加自动草稿定时任务的执行日志表，用于按仓库提交号增量跳过已处理仓库。
 
+已经部署过旧版本的库，执行一次 `component-hub-server/db/oracle/ddl/upgrade-auto-draft-setting.sql`：给执行日志补 `SKIPPED_COUNT`（被判定为非组件文件而跳过的数量），并创建单行配置表 `AUTO_DRAFT_SETTING`（定时扫描开关）。
+
 ## 自动草稿定时任务
 
-默认关闭，配置在 `component-hub.ai.auto-draft`：
+**开关在管理端页面「系统配置 → 自动扫描」上，运行时可切换，改完即时生效**；配置项只作为配置行不存在时的初始值：
 
 ```yaml
 component-hub:
   ai:
     auto-draft:
-      enabled: false        # 开关
-      cron: "0 0 3 * * *"   # 默认每天凌晨 3 点
+      enabled: false        # 仅作为 AUTO_DRAFT_SETTING 初始值，之后以数据库为准
+      cron: "0 0 3 * * *"   # 调度周期，改这里需要重启后端
       overwrite: SKIP       # SKIP=同名组件跳过；OVERWRITE=覆盖
-      max-components: 20    # 每个仓库单次最多处理数量
+      max-components: 20    # 每个仓库单轮最多处理的组件入口数
+      max-scan-results: 200 # 每个仓库单轮最多收集的候选文件数（上限 500）
       system-user-id: 0     # 落库与审计使用的系统用户
 ```
 
-任务会遍历所有启用的仓库，先由模型通过 `scan_repo_files` 工具识别组件入口（失败时回退到 `index.vue` 目录扫描），再逐个生成组件草稿并保存；已发布组件按 `overwrite` 策略决定是否覆盖，同一提交号处理成功后会增量跳过。生产可用 `COMPONENT_HUB_AUTO_DRAFT_ENABLED`、`COMPONENT_HUB_AUTO_DRAFT_CRON`、`COMPONENT_HUB_AUTO_DRAFT_OVERWRITE`、`COMPONENT_HUB_AUTO_DRAFT_MAX_COMPONENTS` 环境变量覆盖。
+组件入口的识别分两步，**先规则扫描、再模型复核**：
+
+1. **规则扫描（确定性）**：遍历仓库挑出候选文件，只处理 `.vue`；`node_modules`、`dist`、`build`、`.git`、`public`、`assets` 等目录直接剪枝；跳过 `examples`、`demo`、`docs`、`test`、`__tests__`、`playground` 等目录，以及 `*.spec.vue`、`*.test.vue`、`*.stories.vue` 这类文件；跳过仓库根目录与 `src` 直属的应用入口（`App.vue`、`main.vue`、`index.vue`）；必须有 `<template>`，且要么位于 `components`/`widgets`/`blocks`/`ui` 目录，要么具备 `defineProps`、`defineEmits`、`<slot>` 等组件接口。
+2. **模型复核（可选增强）**：把候选清单作为纯文本交给模型，判断每个候选是否为可复用组件并给出 PascalCase 英文名；**不需要工具调用**，模型不可用或返回不合法时自动沿用规则结果。位于组件目录下的候选即使被模型否定也保留（目录约定比模型判断更可靠），组件目录之外被判定为非组件的候选会被剔除并计入日志的"跳过非组件"。
+
+草稿的**分类与版本号**自动填充规则：
+
+- **分类**：把数据库里启用状态的分类清单作为闭集写进提示词，模型只能从中返回 `categoryName`，落库前再按仓库所属部门与组件类型解析成 `category_id`；AI 解析（手动导入）的草稿同样带这个字段，编辑页会按同名分类自动选中。模型没给或匹配不到时留空，由维护者选择。
+- **版本号**：新建组件沿用模型给出的版本（缺省 `v0.1.0`）；`overwrite=OVERWRITE` 覆盖已有组件时，取库里该编码的现有版本并给最后一段数字 +1（`v1.0.0` → `v1.0.1`）。注意组件在库里是**一行**，发布不会新建行，所以 `SKIP` 策略下不会产生新版本。
+- **组件编码以仓库目录名为准**：模型偶尔会把某个入口命名成另一个组件的编码，在 `OVERWRITE` 策略下会把内容写进别的组件；扫描会把编码纠正回入口目录名（`src/components/UserTable/index.vue` → `UserTable`）并在后端日志留一行告警。AI 解析（手动导入）不受此约束，仍由模型命名。
+
+已存在同名组件按 `overwrite` 策略处理，同一提交号处理成功后会增量跳过。自动扫描的开关、周期、覆盖策略与上限都写在 `application.yml` 的 `component-hub.ai.auto-draft` 下（开关的运行时状态在数据库，页面上切换）。
+
+手动触发与定时任务的差异：
+
+- **「立即扫描一次」（手动触发）忽略提交号强制重扫**，人点了按钮就一定会有结果，日志里必然新增一行；同名组件已存在（`SKIP` 策略）时不会再调用模型生成注定被丢弃的草稿；
+- **定时任务按提交号增量**，仓库自上次成功扫描后没有新提交则整体跳过（只在后端日志留一行记录）；
+- 自动扫描产出的是 **草稿**，需要在分类管理里打开组件并发布后才会出现在组件文档页。
+
+## 删除组件
+
+组件录入/编辑页底部（仅已保存过的组件）提供 **删除组件**：二次确认后执行逻辑删除（`DELETED=1`），前台文档、后台列表与"待发布草稿"都不再展示，子表（属性、事件、示例、预览包等）保留可追溯；维护者只能删除本部门的组件。
+
+已经部署过旧版本的库，执行一次 `component-hub-server/db/oracle/ddl/upgrade-component-code-reuse.sql`：把 `COMPONENT` 的 `UK_COMPONENT_CODE` 从普通唯一约束（含已删除行）改为**只约束未删除行的函数索引**。否则删掉组件后编码仍被占用，重新解析同名组件会报"组件英文名已经存在"（自动扫描会跳过并记一条说明，不会整仓失败）。执行后删除的编码即可被重新解析生成。
+
+已知限制：`COMPONENT` 表的 `UK_COMPONENT_CODE` 唯一约束**包含逻辑删除的行**，因此一个组件被逻辑删除后它的编码仍被占用。此时扫描会跳过该入口并在日志"说明"列写明 `组件编码已被占用（同名组件被删除后仍占用编码，需要单独处理）`，**不会**把整个仓库标记为失败；如需让编码在删除后可复用，需要把该唯一约束改为只约束未删除行（Oracle 函数索引：`CREATE UNIQUE INDEX UK_COMPONENT_CODE ON COMPONENT (CASE WHEN DELETED = 0 THEN CODE END)`）。
 
 执行中文脚本前建议在 PowerShell 设置：
 
@@ -116,28 +144,32 @@ Base URL：https://api.deepseek.com
 component-hub:
   ai:
     models:
-      - code: deepseek-chat
-        name: DeepSeek Chat
+      - code: deepseek-flash
+        name: DeepSeek V4.1 Flash
         enabled: true
-      - code: deepseek-reasoner
-        name: DeepSeek Reasoner
+      - code: deepseek-v4-pro
+        name: DeepSeek V4 Pro
         enabled: true
 ```
 
-- `enabled: false` 的模型不会出现在列表中；列表为空时回退到 `spring.ai.openai.chat.options.model`（默认 `deepseek-chat`）。
+- `enabled: false` 的模型不会出现在列表中；列表为空时回退到 `spring.ai.openai.chat.options.model`（默认 `deepseek-flash`）。
 - AI 解析页的“解析模型”下拉由前端调用 `GET /admin/ai/tasks/config` 动态获取，选项来自上面的配置，不是写死的；提交任务时携带选中的 `modelName`，后端校验模型已配置后才发起调用。
+
+V4.1 Flash 的 API ID 为 `deepseek-flash`，不是版本展示名；V4 Pro 为 `deepseek-v4-pro`。模型白名单固定写在 `application.yml` 的 `component-hub.ai.models` 下（两份 profile 都继承），不再通过环境变量覆盖，升级模型时直接改这个列表。
+
+两个 V4 模型默认开启思考。当前 Spring AI 工具调用链未回传 `reasoning_content`，因此请求显式设置 `thinking.type=disabled`，保持现有组件解析与仓库工具调用兼容；这不改变所选模型 ID。其他企业兼容模型不附加该字段。
 
 ### API Key 与多 Key 配置
 
-兼容旧配置 `spring.ai.openai.api-key`（单个），同时支持 `component-hub.ai.api-keys` 列表配置多个 Key：
+兼容旧配置 `spring.ai.openai.api-key`（单个），同时支持 `component-hub.ai.api-keys` 列表配置多个 Key。两份 profile 各自给出本环境的 Key：
 
 ```yaml
+# application-local.yml / application-prod.yml
 component-hub:
   ai:
     api-keys:
-      - ${spring.ai.openai.api-key}
-      - ${COMPONENT_HUB_AI_API_KEY_2:}
-      - ${COMPONENT_HUB_AI_API_KEY_3:}
+      - sk-xxxx          # 本环境的第一个 Key
+      - sk-yyyy          # 可继续追加做故障切换
     key-cooldown: 10m
 ```
 
@@ -154,22 +186,25 @@ component-hub:
 
 不要在日志、前端代码或接口响应中输出 Key。Key 未填写或模型调用失败时，任务会自动使用规则解析并返回 `RULE_FALLBACK`、警告和待人工检查项；模型最多调用两次，第二次只用于修复结构化 JSON。
 
-生产或企业内网部署使用 `application-prod.yml` 和环境变量覆盖：
+配置按环境拆成三份，**全部是固定值，不再使用 `${ENV:default}` 环境变量占位符**：
 
-```powershell
-$env:COMPONENT_HUB_DB_URL = "jdbc:oracle:thin:@//oracle.internal:1521/COMPONENTPDB"
-$env:COMPONENT_HUB_DB_USERNAME = "COMPONENT_HUB"
-$env:COMPONENT_HUB_DB_PASSWORD = "<从密钥系统注入>"
-$env:COMPONENT_HUB_JWT_SECRET = "<至少 32 字节>"
-$env:COMPONENT_HUB_AI_BASE_URL = "http://<企业内网 OpenAI 兼容模型地址>"
-$env:COMPONENT_HUB_AI_API_KEY = "<从密钥系统注入>"
-$env:COMPONENT_HUB_AI_API_KEYS = "<Key1>,<Key2>,<Key3>"   # 多 Key
-$env:COMPONENT_HUB_AI_MODEL = "<模型名称>"
-$env:COMPONENT_HUB_AI_MODEL_LABEL = "<模型显示名>"
-$env:COMPONENT_HUB_AI_KEY_COOLDOWN = "10m"
+| 文件 | 用途 | 内容 |
+| --- | --- | --- |
+| `application.yml` | 公共配置 | 端口、MyBatis、Jackson、模型白名单、预览打包、自动扫描等与环境无关的项；`spring.profiles.active: local` |
+| `application-local.yml` | **外网本机**（开发/联调） | 本机 Oracle 账密、DeepSeek 官方地址与 Key、JWT 密钥、本机存储目录、允许 `file://` 本地仓库 |
+| `application-prod.yml` | **内网部署** | 内网 Oracle 账密、内网模型网关地址与 Key、JWT 密钥、`/var/lib/component-hub` 存储目录、禁用本地仓库、日志路径 |
+
+profile 文件**只放环境相关与敏感项**，公共项一律留在 `application.yml`，不要重复声明。切换环境用启动参数：
+
+```bash
+# 本机（默认，无需参数）
+java -jar component-hub-server-0.1.0-SNAPSHOT.jar
+
+# 内网
+java -jar component-hub-server-0.1.0-SNAPSHOT.jar --spring.profiles.active=prod
 ```
 
-当前 `application.yml` 中的数据库密码、JWT Secret 和模型 Key 只允许用于本机开发，不可用于生产或提交到公共 Git 仓库。
+内网部署前把 `application-prod.yml` 里的库地址、库密码、模型网关地址与 Key、JWT 密钥替换成实际值。三份文件里的敏感信息都不应提交到公共 Git 仓库。
 
 ## 启动后端
 
@@ -236,13 +271,28 @@ npm run dev
 D:\Codex\ComponentHub\component-hub-server\sample-repository
 ```
 
-示例入口：
+可运行的 Vue 3 / TypeScript / Element Plus 工作台示例，包含运营总览、成员管理、组件示例及八个可上传组件。首次检出工程时可从交付源码模板创建本地 Git 仓库：
 
-```text
-src/components/Button/index.vue
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\Initialize-WorkbenchRepository.ps1
+cd .\component-hub-server\sample-repository
+npm ci
+npm run dev
 ```
 
-数据库中的“基础组件库”仓库配置会指向该本地仓库。生产配置默认禁止 `file://`，必须使用企业 Git 服务地址。
+访问 `http://localhost:5180`。脚本不会覆盖已有非空目录。源码模板位于 `examples/workbench/`；完整测试清单见 `examples/workbench/README.md`。
+
+优先上传的示例入口：
+
+```text
+src/components/HubButton/index.vue
+src/components/MetricCard/index.vue
+src/components/DashboardPanel/index.vue
+```
+
+仓库地址为 `file:///D:/Codex/ComponentHub/component-hub-server/sample-repository`，分支为 `main`。在 AI 仓库解析中点击上传对应源码，不需要手工录入路径。生产配置默认禁止 `file://`，必须使用企业 Git 服务地址。旧 Nimbus 仓库仅保留为自动化回归夹具。
+
+开发测试业务数据的备份清理与恢复脚本位于 `component-hub-server/db/oracle/dml/reset-test-business-data.sql` 和 `restore-test-business-data.sql`：保留账号、部门、分类、系统和仓库配置，不重置序列；仅在明确需要重置的测试库中人工执行，不在应用启动时自动灌入或清空数据。
 
 ## API 约定
 

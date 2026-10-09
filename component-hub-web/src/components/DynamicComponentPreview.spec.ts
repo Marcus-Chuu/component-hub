@@ -40,7 +40,10 @@ function frameHarness(wrapper: ReturnType<typeof mountPreview>) {
     postMessage,
     send,
     ready: () => send({ source: 'component-hub-preview-runtime', type: 'ready' }),
-    rendered: () => send({ source: 'component-hub-preview-runtime', type: 'rendered' }),
+    rendered: (renderId = Number((postMessage.mock.calls.at(-1)?.[0] as Record<string, unknown>)?.renderId)) =>
+      send({ source: 'component-hub-preview-runtime', type: 'rendered', renderId }),
+    error: (renderId: number, message: string) =>
+      send({ source: 'component-hub-preview-runtime', type: 'error', renderId, message }),
     payload: (index: number) => postMessage.mock.calls[index][0] as Record<string, unknown>,
   }
 }
@@ -77,10 +80,35 @@ describe('DynamicComponentPreview', () => {
     const wrapper = mountPreview()
     const harness = frameHarness(wrapper)
     harness.ready()
-    harness.send({ source: 'component-hub-preview-runtime', type: 'scope', notes: ['lodash-es（预览沙箱未预置该依赖，相关逻辑不会生效）'] })
+    const renderId = Number(harness.payload(0).renderId)
+    harness.send({ source: 'component-hub-preview-runtime', type: 'scope', renderId, notes: ['lodash-es（预览沙箱未预置该依赖，相关逻辑不会生效）'] })
     await nextTick()
     expect(wrapper.find('.preview-warning').text()).toContain('运行期降级')
     expect(wrapper.text()).toContain('lodash-es')
+    wrapper.unmount()
+  })
+
+  it('ignores stale completion and error messages', async () => {
+    const wrapper = mountPreview()
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    const firstId = Number(harness.payload(0).renderId)
+
+    await wrapper.find('.preview-controls input').setValue('新参数')
+    await nextTick()
+    const latestId = Number(harness.payload(harness.postMessage.mock.calls.length - 1).renderId)
+    expect(latestId).toBeGreaterThan(firstId)
+
+    harness.error(firstId, '旧渲染错误')
+    harness.rendered(firstId)
+    await nextTick()
+    expect(wrapper.text()).not.toContain('旧渲染错误')
+    expect(wrapper.find('.preview-loading').exists()).toBe(true)
+
+    harness.error(latestId, '当前渲染错误')
+    await nextTick()
+    expect(wrapper.text()).toContain('当前渲染错误')
+    expect(wrapper.find('.preview-loading').exists()).toBe(false)
     wrapper.unmount()
   })
 })

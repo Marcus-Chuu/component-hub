@@ -37,6 +37,8 @@ const viewport = ref<'desktop' | 'tablet' | 'mobile'>('desktop')
 const activePanel = ref<'preview' | 'code'>('preview')
 
 const viewportWidth = computed(() => ({ desktop: '100%', tablet: '768px', mobile: '390px' })[viewport.value])
+/** 外框高度跟随组件内容，超出上限时才在框内滚动 */
+const frameHeight = ref(380)
 const sourceVersion = ref(0)
 const sourceKey = computed(() => `${props.componentCode}:${props.preview.entryFile}:${sourceVersion.value}`)
 let renderSeq = 0
@@ -154,9 +156,12 @@ function handleFrameMessage(event: MessageEvent) {
   } else if (event.data.type === 'error' && event.data.renderId === renderSeq) {
     loading.value = false
     runtimeError.value = event.data.message || '组件预览运行失败'
-  } else if (event.data.type === 'scope') {
+  } else if (event.data.type === 'resize' && event.data.renderId === renderSeq) {
+    const height = Math.ceil(Number(event.data.height) || 0)
+    if (height > 0) frameHeight.value = Math.min(Math.max(height, 320), 1200)
+  } else if (event.data.type === 'scope' && event.data.renderId === renderSeq) {
     runtimeNotes.value = Array.isArray(event.data.notes) ? event.data.notes : []
-  } else if (event.data.type === 'event') {
+  } else if (event.data.type === 'event' && event.data.renderId === renderSeq) {
     eventLogs.value.unshift({ name: event.data.name, payload: event.data.payload || '—', time: new Date().toLocaleTimeString('zh-CN', { hour12: false }) })
     eventLogs.value = eventLogs.value.slice(0, 100)
     if (event.data.name?.startsWith('update:')) runtimeProps.value[event.data.name.slice(7)] = event.data.value
@@ -186,7 +191,7 @@ const frameDocument = computed(() => {
 <html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${origin} 'unsafe-inline' 'unsafe-eval'; style-src ${origin} 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'">
 <link rel="stylesheet" href="${origin}/preview-vendor/element-plus.css">
-<style>html,body,#preview-root{width:100%;height:100%;margin:0}body{box-sizing:border-box;padding:32px;color:#344054;background:#fff;font:14px/1.5 Inter,"PingFang SC","Microsoft YaHei",sans-serif}#preview-root{display:flex;align-items:center;justify-content:center}*{box-sizing:border-box}.runtime-empty{color:#98a2b3}</style>
+<style>html,body{width:100%;margin:0}body{box-sizing:border-box;min-height:100%;padding:32px;color:#344054;background:#fff;font:14px/1.5 Inter,"PingFang SC","Microsoft YaHei",sans-serif}#preview-root{width:100%;display:flex;align-items:center;justify-content:flex-start}#preview-root>*{margin:0 auto}*{box-sizing:border-box}.runtime-empty{color:#98a2b3}</style>
 <script src="${origin}/preview-vendor/vue.global.prod.js"><\/script>
 <script src="${origin}/preview-vendor/vue3-sfc-loader.js"><\/script>
 <script src="${origin}/preview-vendor/element-plus.min.js"><\/script>
@@ -212,21 +217,31 @@ ${previewResolverPrelude}
     } catch { return String(value); }
   };
   const safePayload = value => { const json = JSON.stringify(toCloneable(value)); return json.length > 2000 ? json.slice(0, 1997) + '...' : json; };
+  // 内容高度回传宿主：外框按内容自适应，避免固定高度把组件裁掉
+  let activeRenderId;
+  let heightTimer;
+  const reportHeight = () => {
+    const root = document.getElementById('preview-root');
+    const height = Math.ceil(Math.max(root ? root.scrollHeight : 0, document.body.scrollHeight));
+    if (height > 0) send('resize', { renderId: activeRenderId, height: height });
+  };
+  if (window.ResizeObserver) new ResizeObserver(() => { clearTimeout(heightTimer); heightTimer = setTimeout(reportHeight, 60); }).observe(document.body);
+  window.addEventListener('resize', () => { clearTimeout(heightTimer); heightTimer = setTimeout(reportHeight, 60); });
   let app;
   let component;
   let loadedKey = '';
   let styleNodes = [];
   let notes = [];
   let state;
-  let currentRenderId;
   let queue = Promise.resolve();
   window.addEventListener('message', event => {
     const data = event.data;
     if (event.source !== parent || !data || data.source !== 'component-hub-preview-host' || data.type !== 'render') return;
     queue = queue.then(async () => {
-    currentRenderId = data.renderId;
+    const renderId = data.renderId;
+    activeRenderId = renderId;
     let failed = false;
-    const reportError = error => { failed = true; send('error', { renderId: currentRenderId, message: error && error.message ? error.message : String(error) }); };
+    const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
     try {
       const Vue = window.Vue;
       const loader = window['vue3-sfc-loader'];
@@ -250,7 +265,7 @@ ${previewResolverPrelude}
         component = await loader.loadModule(data.preview.entryFile, options);
         loadedKey = data.sourceKey;
       }
-      send('scope', { notes: notes });
+      send('scope', { renderId, notes: notes });
       const componentProps = { ...(data.componentProps || {}) };
       for (const name of data.events || []) {
         componentProps[handlerName(name)] = (...args) => {
@@ -260,7 +275,7 @@ ${previewResolverPrelude}
             componentProps[name.slice(7)] = value;
             eventData.value = value;
           }
-          send('event', eventData);
+          send('event', { renderId, ...eventData });
         };
       }
       const slotFunctions = Object.fromEntries(Object.entries(data.slots || {}).filter(([, value]) => value !== '').map(([name, value]) => [name, () => String(value)]));
@@ -277,7 +292,8 @@ ${previewResolverPrelude}
         state.slotFunctions = slotFunctions;
       }
       await Vue.nextTick();
-      if (!failed) send('rendered', { renderId: data.renderId });
+      if (!failed) send('rendered', { renderId });
+      setTimeout(reportHeight, 80);
     } catch (error) { reportError(error); }
     });
   });
@@ -316,7 +332,7 @@ onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
           <button class="refresh-preview" @click="refreshPreview"><IconRefresh :size="16" />重新载入</button>
         </div>
         <div class="preview-stage">
-          <div class="preview-frame-shell" :style="{ width: viewportWidth }">
+          <div class="preview-frame-shell" :style="{ width: viewportWidth, height: `${frameHeight}px` }">
             <iframe ref="iframe" title="组件动态预览" sandbox="allow-scripts" :srcdoc="frameDocument" />
             <div v-if="loading" class="preview-loading"><IconRefresh class="spin" :size="22" /><span>正在编译组件…</span></div>
           </div>
