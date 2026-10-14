@@ -57,10 +57,20 @@ public class RepositoryWorktreeService {
         CredentialsProvider credentials = credentialsProvider(repositoryMapper.findCredentials(repository.systemId()));
         if (Files.exists(target.resolve(".git"))) {
             try (Git git = Git.open(target.toFile())) {
+                var status = git.status().call();
+                if (!status.getModified().isEmpty() || !status.getChanged().isEmpty()
+                        || !status.getAdded().isEmpty() || !status.getRemoved().isEmpty()
+                        || !status.getMissing().isEmpty() || !status.getConflicting().isEmpty()) {
+                    throw new BusinessException("REPOSITORY_DIRTY", "仓库扫描缓存存在未提交或冲突的已跟踪文件，已停止同步和扫描，避免混用依赖清单与锁文件；"
+                            + "请在服务器检查缓存目录 " + target + "，不会自动覆盖或删除修改。");
+                }
                 git.checkout().setName(branch).call();
                 var pull = git.pull().setRemoteBranchName(branch);
                 if (credentials != null) pull.setCredentialsProvider(credentials);
-                pull.call();
+                if (!pull.call().isSuccessful()) {
+                    throw new BusinessException("REPOSITORY_SYNC", "仓库缓存拉取或合并失败，已停止扫描；请检查所选分支和缓存状态，"
+                            + "不能用旧缓存继续生成预览。缓存目录：" + target);
+                }
             }
         } else {
             if (Files.exists(target)) deleteDirectory(target);

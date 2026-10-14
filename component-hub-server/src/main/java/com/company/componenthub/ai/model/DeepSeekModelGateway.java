@@ -51,10 +51,10 @@ public class DeepSeekModelGateway implements ModelGateway {
     private static final String PRO_MODEL = "deepseek-v4-pro";
 
     /**
-     * 需要显式关闭思考模式的模型：这两个 V4 模型默认开启思考，输出会进入 reasoning_content，
+     * 需要显式关闭思考模式的 DeepSeek V4 模型，输出可能进入 reasoning_content，
      * 而现有 Spring AI 工具调用链不读取该字段，会导致解析结果为空
      */
-    private static final Set<String> THINKING_DISABLED_MODELS = Set.of(DEFAULT_MODEL, PRO_MODEL);
+    private static final Set<String> THINKING_DISABLED_MODELS = Set.of(DEFAULT_MODEL, PRO_MODEL, "deepseek-v4-flash");
 
     /**
      * OpenAI 接口基础地址

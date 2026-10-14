@@ -51,6 +51,7 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
         }
         ProcessBuilder builder = new ProcessBuilder(command);
         restrictEnvironment(builder.environment());
+        configurePackageEnvironment(builder.environment());
         builder.directory(workDirectory.toFile());
         builder.redirectInput(ProcessBuilder.Redirect.from(stdinFile.toFile()));
         builder.redirectOutput(ProcessBuilder.Redirect.to(stdoutFile.toFile()));
@@ -91,5 +92,33 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
                 if (interrupted) Thread.currentThread().interrupt();
             }
         }
+    }
+    void configurePackageEnvironment(Map<String, String> environment) throws IOException {
+        if (!properties.getRegistry().isBlank()) {
+            java.net.URI uri;
+            try { uri = java.net.URI.create(properties.getRegistry()); }
+            catch (IllegalArgumentException exception) { throw new IOException("registry 必须是有效的 http(s) URL"); }
+            if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) || uri.getHost() == null
+                    || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+                throw new IOException("registry 必须是无认证参数的 http(s) URL；凭据请使用受控配置文件");
+            }
+            environment.put("npm_config_registry", properties.getRegistry());
+            environment.put("YARN_NPM_REGISTRY_SERVER", properties.getRegistry());
+        }
+        if (!properties.getNpmUserconfig().isBlank()) {
+            Path config = Path.of(properties.getNpmUserconfig()).toAbsolutePath().normalize();
+            if (!java.nio.file.Files.isRegularFile(config)) throw new IOException("npm-userconfig 文件不存在");
+            environment.put("npm_config_userconfig", config.toString());
+        }
+        if (!properties.getCacheDirectory().isBlank()) {
+            Path cache = Path.of(properties.getCacheDirectory()).toAbsolutePath().normalize();
+            java.nio.file.Files.createDirectories(cache);
+            environment.put("npm_config_cache", cache.toString());
+            environment.put("YARN_CACHE_FOLDER", cache.toString());
+        }
+        environment.put("YARN_NODE_LINKER", "node-modules");
+        // CI would otherwise make even a no-lockfile Yarn install immutable. The planner adds --immutable only with a lock.
+        environment.put("YARN_ENABLE_IMMUTABLE_INSTALLS", "false");
+        environment.put("CI", "true");
     }
 }

@@ -11,6 +11,7 @@ import {
 } from '@tabler/icons-vue'
 import type { ComponentPreview } from '../api/catalog'
 import { previewResolverPrelude } from './previewModuleResolver'
+import { previewVueMajor, previewRuntimeAssets, previewRuntimePrelude } from './previewRuntime'
 
 interface PreviewAttribute { id?: number; name: string; description: string; dataType: string; defaultValue: string; optionalValues: string }
 interface PreviewEvent { id?: number; name: string }
@@ -26,6 +27,7 @@ const props = defineProps<{
 
 const iframe = ref<HTMLIFrameElement>()
 const frameReady = ref(false)
+const vueMajor = computed(() => previewVueMajor(props.preview))
 const loading = ref(true)
 const runtimeError = ref('')
 const runtimeProps = ref<Record<string, unknown>>({})
@@ -135,6 +137,7 @@ function postRender(forceReload = false) {
     componentProps: serializable(runtimeProps.value),
     slots: serializable(slotValues.value),
     events: props.events.map((event) => event.name),
+    vueMajor: vueMajor.value,
   }, '*')
   renderKey = sourceKey.value
 }
@@ -165,6 +168,7 @@ function handleFrameMessage(event: MessageEvent) {
     eventLogs.value.unshift({ name: event.data.name, payload: event.data.payload || '—', time: new Date().toLocaleTimeString('zh-CN', { hour12: false }) })
     eventLogs.value = eventLogs.value.slice(0, 100)
     if (event.data.name?.startsWith('update:')) runtimeProps.value[event.data.name.slice(7)] = event.data.value
+    if (event.data.modelProp && Object.hasOwn(runtimeProps.value, event.data.modelProp)) runtimeProps.value[event.data.modelProp] = event.data.value
   }
 }
 
@@ -190,16 +194,17 @@ const frameDocument = computed(() => {
   return `<!doctype html>
 <html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${origin} 'unsafe-inline' 'unsafe-eval'; style-src ${origin} 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'">
-<link rel="stylesheet" href="${origin}/preview-vendor/element-plus.css">
+${previewRuntimeAssets(origin, vueMajor.value)}
 <style>html,body{width:100%;margin:0}body{box-sizing:border-box;min-height:100%;padding:32px;color:#344054;background:#fff;font:14px/1.5 Inter,"PingFang SC","Microsoft YaHei",sans-serif}#preview-root{width:100%;display:flex;align-items:center;justify-content:flex-start}#preview-root>*{margin:0 auto}*{box-sizing:border-box}.runtime-empty{color:#98a2b3}</style>
-<script src="${origin}/preview-vendor/vue.global.prod.js"><\/script>
-<script src="${origin}/preview-vendor/vue3-sfc-loader.js"><\/script>
-<script src="${origin}/preview-vendor/element-plus.min.js"><\/script>
 </head><body><div id="preview-root"><span class="runtime-empty">正在准备预览环境…</span></div>
 <script>
 (() => {
   const send = (type, data = {}) => parent.postMessage({ source: 'component-hub-preview-runtime', type, ...data }, '*');
+  // 组件源码与第三方依赖常引用 Node 全局变量（axios、element-ui 等会读 process.env.NODE_ENV），沙箱里补最小实现
+  if (!window.process) window.process = { env: { NODE_ENV: 'production' }, platform: 'browser', browser: true, versions: {}, argv: [], cwd: () => '/', nextTick: fn => setTimeout(fn, 0) };
+  if (!window.global) window.global = window;
 ${previewResolverPrelude}
+${previewRuntimePrelude}
   const handlerName = name => {
     if (name.startsWith('update:')) return 'onUpdate:' + name.slice(7);
     return 'on' + name.split('-').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');
@@ -243,53 +248,67 @@ ${previewResolverPrelude}
     let failed = false;
     const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
     try {
-      const Vue = window.Vue;
-      const loader = window['vue3-sfc-loader'];
+      if (data.vueMajor === 0) throw new Error('无法确定 Vue 主版本，请明确仓库 vue 依赖并重新解析');
+      const { Vue, loader, vue2 } = runtime;
       if (!Vue || !loader) throw new Error('动态预览编译器加载失败');
       const recompile = data.forceReload || loadedKey !== data.sourceKey || !component;
       if (recompile) {
-        if (app) { app.unmount(); app = null; }
+        if (app) { runtime.destroy(app); app = null; }
         if (!data.preview) throw new Error('预览源码尚未就绪，请重新载入');
         styleNodes.forEach(node => node.remove()); styleNodes = [];
         document.querySelectorAll('style[data-preview-style]').forEach(node => node.remove());
         notes = [];
         const files = data.preview.files || {};
         const options = {
-          moduleCache: { vue: Vue, 'element-plus': window.ElementPlus },
+          moduleCache: { ...runtime.moduleCache },
           getFile: url => previewResolveModule(files, url, notes),
           addStyle(textContent) {
             const node = document.createElement('style'); node.textContent = textContent; document.head.appendChild(node); styleNodes.push(node);
           },
           log(type, ...args) { if (type === 'error') reportError(args.map(String).join(' ')); },
         };
-        component = await loader.loadModule(data.preview.entryFile, options);
+        component = runtime.component(await loader.loadModule(data.preview.entryFile, options));
         loadedKey = data.sourceKey;
       }
       send('scope', { renderId, notes: notes });
       const componentProps = { ...(data.componentProps || {}) };
-      for (const name of data.events || []) {
-        componentProps[handlerName(name)] = (...args) => {
+      const listeners = {};
+      const definition = typeof component === 'function' ? component.options : component;
+      const model = vue2 ? { prop: 'value', event: 'input', ...(definition.model || {}) } : null;
+      const eventNames = new Set(data.events || []);
+      if (model) eventNames.add(model.event);
+      for (const prop of Object.keys(componentProps)) eventNames.add('update:' + prop);
+      for (const name of eventNames) {
+        listeners[name] = (...args) => {
           const eventData = { name, payload: safePayload(args) };
           if (name.startsWith('update:')) {
             const value = toCloneable(args[0]);
             componentProps[name.slice(7)] = value;
             eventData.value = value;
           }
+          if (model && name === model.event) {
+            eventData.modelProp = model.prop;
+            eventData.value = toCloneable(args[0]);
+          }
           send('event', { renderId, ...eventData });
         };
+        if (!vue2) componentProps[handlerName(name)] = listeners[name];
       }
       const slotFunctions = Object.fromEntries(Object.entries(data.slots || {}).filter(([, value]) => value !== '').map(([name, value]) => [name, () => String(value)]));
       if (!app) {
-        state = Vue.shallowReactive({ componentProps, slotFunctions });
+        state = vue2 ? Vue.observable({ componentProps, slotFunctions, listeners }) : Vue.shallowReactive({ componentProps, slotFunctions });
         const mountPoint = document.getElementById('preview-root'); mountPoint.innerHTML = '';
-        app = Vue.createApp({ render: () => Vue.h(component, state.componentProps, state.slotFunctions) });
-        if (window.ElementPlus) app.use(window.ElementPlus);
-        app.config.errorHandler = reportError;
-        app.mount(mountPoint);
+        app = runtime.create({ render: function(h) {
+          return vue2 ? h(component, { props: state.componentProps, on: state.listeners, scopedSlots: state.slotFunctions })
+            : Vue.h(component, state.componentProps, state.slotFunctions);
+        } });
+        runtime.configure(app, reportError);
+        runtime.mount(app, mountPoint);
       } else {
-        app.config.errorHandler = reportError;
+        runtime.configure(app, reportError);
         state.componentProps = componentProps;
         state.slotFunctions = slotFunctions;
+        state.listeners = listeners;
       }
       await Vue.nextTick();
       if (!failed) send('rendered', { renderId });
@@ -301,6 +320,14 @@ ${previewResolverPrelude}
 })();
 <\/script></body></html>`
 })
+
+watch(vueMajor, () => {
+  frameReady.value = false
+  loading.value = true
+  runtimeError.value = ''
+  renderKey = ''
+  renderSeq++
+}, { flush: 'sync' })
 
 watch(() => [props.componentCode, props.preview], () => {
   sourceVersion.value++
@@ -333,7 +360,7 @@ onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
         </div>
         <div class="preview-stage">
           <div class="preview-frame-shell" :style="{ width: viewportWidth, height: `${frameHeight}px` }">
-            <iframe ref="iframe" title="组件动态预览" sandbox="allow-scripts" :srcdoc="frameDocument" />
+            <iframe :key="vueMajor" ref="iframe" title="组件动态预览" sandbox="allow-scripts" :srcdoc="frameDocument" />
             <div v-if="loading" class="preview-loading"><IconRefresh class="spin" :size="22" /><span>正在编译组件…</span></div>
           </div>
         </div>

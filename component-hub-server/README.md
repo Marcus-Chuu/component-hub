@@ -30,7 +30,7 @@ Component Hub Server 是“企业组件资产中心”的后端服务，提供�
 | 数据库 | Oracle 11g 兼容基线；本机 Oracle AI Database 26ai Free | 业务数据、AI 任务、审计和统计数据持久化 |
 | JDBC 驱动 | Oracle `ojdbc11` 23.26.2.0.0 | Oracle JDBC 连接 |
 | AI 客户端 | Spring AI 1.1.7 OpenAI Starter | 调用 OpenAI 兼容的模型服务 |
-| 默认模型 | DeepSeek V4.1 Flash `deepseek-flash` | 生成结构化组件文档草稿，可选 V4 Pro `deepseek-v4-pro` |
+| 默认模型 | local：`deepseek-flash`；prod：`Qwen3.6-27B-ascend` | 生成结构化组件文档草稿，prod 可选 `deepseek-v4-flash` |
 | Git | JGit 6.10 | 仓库检测、克隆、更新、分支切换和提交号读取 |
 | 文件解析 | Apache Tika 3.2.3 | 单文件内容识别与文本抽取 |
 | API 文档 | Springdoc OpenAPI 2.8.17 | Swagger UI 和 OpenAPI JSON |
@@ -375,7 +375,7 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 
 调用策略：
 
-- 默认模型 `deepseek-flash`（V4.1 Flash），可选 `deepseek-v4-pro`（V4 Pro），温度 `0.2`。
+- local 默认模型 `deepseek-flash`（V4.1 Flash），可选 `deepseek-v4-pro`（V4 Pro）；prod 默认 `Qwen3.6-27B-ascend`，可选 `deepseek-v4-flash`。温度 `0.2`。
 - 两个 V4 模型显式使用 `thinking.type=disabled`，避免默认思考模式要求回传 `reasoning_content` 与现有 Spring AI 仓库工具调用链不兼容；其他企业模型不附加此参数。
 - 单任务总超时默认 180 秒。
 - 模型最多尝试 2 次。
@@ -406,10 +406,92 @@ component-hub:
 ```
 
 - 默认 `trusted-build-environment=false`：组件本体仍可预览，未预置的第三方依赖按空实现降级并显示提示。
-- 只有服务部署在独立、低权限、可丢弃的构建容器或沙箱中时，才设置 `COMPONENT_HUB_PREVIEW_TRUSTED_BUILD_ENVIRONMENT=true`。该开关只是运维确认，不会自行创建隔离环境。
-- 生产环境建议通过 `COMPONENT_HUB_PREVIEW_BUNDLE_EXECUTABLE` 显式指定受控的 esbuild 绝对路径；留空时会探测仓库的 `node_modules/.bin/esbuild`。
-- npm、pnpm、yarn 和自定义安装命令都会附加 `--ignore-scripts`，子进程只继承必要环境变量，超时或线程中断时会强制回收进程树。
+- 只有服务部署在独立、低权限、可丢弃的构建容器或沙箱中时，才在实际部署配置中设置 `trusted-build-environment=true`。该开关只是运维确认，不会自行创建隔离环境；目前命令仍由后端进程启动，不是独立 Worker。
+- 生产环境用 `executable` 显式指定受控的 esbuild 绝对路径；留空时从依赖所属 package 向 workspace 根目录探测 `node_modules/.bin/esbuild`。`--ignore-scripts` 可能让仓库中的 esbuild 安装后不可用，建议在构建镜像中预置。
+- npm、pnpm、Yarn 1 使用 `--ignore-scripts`；Yarn 2+ 使用 `YARN_ENABLE_SCRIPTS=false`，不传已经移除的 CLI 参数。子进程只继承必要环境变量，超时或线程中断时强制回收进程树。Yarn 2+ 预览构建显式采用 `node-modules` linker（当前 esbuild 解析器不支持 PnP）。
 - 不需要自动安装时设置 `install-dependencies=false`；已有 `node_modules` 仍可用于打包。开启自动安装后，`package.json` 或锁文件变化会使安装标记失效并重新安装。
+
+内网推荐配置（下列路径均为部署示例，源地址按实际修改）：
+
+可交付模板在 `config/preview-build.example.yml`。`src/main/resources/application*.yml` 是被 Git 忽略的本机配置；部署时需要同步配置或通过 `--spring.config.additional-location=file:/etc/component-hub/preview-build.yml` 加载修改后的模板，不要只复制 JAR 后继续沿用固定 `npm ci` 的旧外部配置。
+
+```yaml
+component-hub:
+  preview:
+    bundle:
+      install-command: ""
+      registry: http://npm.internal/repository/npm-group/
+      npm-userconfig: /etc/component-hub/preview.npmrc
+      cache-directory: /home/cloud/component-hub/cache/npm
+      log-directory: /home/logs/component-hub/preview-build
+      strict-lockfile: false
+      executable: /opt/preview-tools/node_modules/.bin/esbuild
+```
+
+仓库适配规则：
+
+| 场景 | 行为 |
+| --- | --- |
+| npm 锁文件（含 npm-shrinkwrap.json） | `npm ci`；无锁文件使用 `npm install` |
+| pnpm | 有锁文件冻结安装；无锁文件明确使用 `--no-frozen-lockfile` |
+| Yarn 1 / Yarn 2+ | 分别使用 `--frozen-lockfile` / `--immutable`；无锁文件正常安装 |
+| packageManager / 多种锁文件 | packageManager 优先；声明与锁文件冲突或多种锁文件且未声明时明确拒绝，不猜测 |
+| frontend 子目录 / workspace | 根据源码文件定位所属 package；匹配 npm/Yarn workspaces 或 pnpm-workspace.yaml 后从 workspace 根安装，在所属 package 解析依赖 |
+| 老配置固定 `npm ci` 但仓库无 npm 锁文件 | 改为 `npm install` 并保留源等参数；固定 npm 命令与 pnpm/Yarn 仓库冲突时提示清空命令、改用 registry |
+
+包管理器和 Node.js 必须在隔离构建环境预先安装，版本与仓库声明一致；不会自动下载/执行仓库指定的任意工具。同一 workspace 中多个 package 引用同一依赖且解析到同一个真实安装位置时可共享打包产物（包含 hoist、pnpm 符号链接）；实际解析位置不同、Bun、不明确的多锁文件会明确提示，不宣称所有仓库都能直接预览。
+
+`registry` 不会自动改写锁文件里的外网 `resolved` 地址；私有 scope 的源和认证、CA 证书、生成锁文件时的 `legacy-peer-deps` 等设置放在受控 `npm-userconfig` 中。Yarn 2+ 的认证和 scope 源使用其 `.yarnrc.yml`；仅设置 `npm-userconfig` 不能替代 Yarn 配置。不要关闭 TLS 校验。子进程不会继承服务的任意 token 环境变量，配置文件不要依赖未注入的变量。
+
+预览部署的 local / prod 和可交付模板使用 `strict-lockfile=false`，允许旧仓库锁文件过期时重新解析依赖。npm 使用 `install --package-lock=false`，Yarn 1 使用 `install --pure-lockfile`（仍复用有效锁项，但不冻结、不写回锁文件），pnpm/Yarn 2+ 使用非冻结安装。安装器备份并恢复安装根目录的清单及锁文件，包括失败/中断后的恢复，保留安装后的 node_modules；恢复失败时不写成功缓存标记并保留原始文件诊断目录。如果 Git 提交在安装期间变化则拒绝覆盖，不通过忽略 Git 脏状态来掩盖竞态。该兼容模式不保证安装版本与源仓库完全相同，预览会明确提示。
+
+框架配置类和未选择环境的公共默认仍保留 `strict-lockfile=true`；需要可复现构建时可显式设回 true。无论哪种策略，均不删除源仓库锁文件、不使用 `--force`、不启用生命周期脚本、不自动更换包管理器；非冻结模式不是生产源码修复，也不能解决私有源缺包、认证、版本不兼容、Vuex/路由/业务接口等问题。
+
+安装缓存签名包含命令、源配置、受控 npm 配置、workspace 子包清单和锁文件；无锁文件安装创建锁文件后记录安装后的状态。失败、中断不写成功标记。同一轮组件解析的样式编译和 JS 打包共享每个安装目录的结果（成功或失败），避免失败后重复安装并回传两份日志；新一轮解析可以重新尝试。安装与每个依赖打包保留最新脱敏诊断日志，目录为 `log-directory/{安装目录哈希}/`；预览提示优先提取致命 npm/Yarn 错误，Node 弃用警告及 `node-sass` 警告保留在完整日志，不再挤掉真正原因。每份标准输出/错误最多保存 8MB，超限明确标记；同一目录/阶段覆盖最新日志，归档失败保留临时目录。
+
+Yarn 1 报 `Your lockfile needs to be updated, but yarn was run with --frozen-lockfile` 时，配置私有源不会取消严格锁文件校验；该错误也不能证明一定是网络或 node-sass 原生绑定失败。请在内网**源仓库所选分支、所属 package/workspace 根目录**用仓库规定的 Node/Yarn 版本操作，不在 ComponentHub 的扫描缓存目录修锁：
+
+```bash
+node --version
+yarn --version
+git status --short
+yarn install --ignore-scripts
+git diff -- package.json yarn.lock
+yarn install --frozen-lockfile --ignore-scripts
+```
+
+上述流程只适用于选择 `strict-lockfile: true` 的可复现部署：第一次安装用于维护源仓库锁文件，第二次是冻结安装验收。检查 diff 后由仓库维护者提交锁文件及必要的清单修改，重新扫描该分支并保存组件。兼容模式不要求为了预览先修源仓库锁文件。若源仓库安装成功、仅扫描缓存失败，再核对扫描分支/提交、包管理器版本、清单和锁文件是否有缓存修改以及仓库级 registry 配置。缓存同步仍检查已跟踪文件的未提交修改/冲突，并检查 Git pull 结果；脏缓存或拉取失败时停止扫描，不自动覆盖修改、不把同步失败的旧缓存当作最新源码使用。
+
+更新配置或部署后必须重新解析并保存组件预览包，数据库中的旧预览不会自动补齐依赖。此改造针对依赖安装/打包，不把 Vue 2 库自动变成 Vue 3 库；Vue 2、应用级路由/状态、接口请求仍有单独的运行时适配边界。
+
+### 7.5.1 Sass / Less 样式预编译
+
+`SFC style ... Cannot read properties of undefined (reading 'renderSync')` 是浏览器 SFC 编译器找不到 Sass，而不是私有 npm 源鉴权失败。`<style lang="scss">` / `lang="sass"` 会调用 Sass 的 Node API；后端装好依赖或配置 `registry` 不会把 Sass 注入浏览器。预览现在会在服务端先生成 CSS，并移除已编译 style 块的 `lang/src`，保留 `scoped/module` 供对应 Vue 编译器处理。独立导入的 SCSS/Sass/Less 文件会加 CSS 标记，避免浏览器再次预处理。
+
+建议在低权限构建环境部署受控工具链，不依赖 Vue 2 工程中的旧 `node-sass` 原生绑定。把本仓库 `config/preview-style-tools` 中的 `package.json`、锁文件和 `.npmrc` 复制到 `/opt/preview-style-tools`，在该目录执行：
+
+```bash
+npm ci --ignore-scripts --no-audit --no-fund --registry=http://你的内网源/repository/npm-group/
+```
+
+工具链锁文件不绑定开发者的外网镜像地址，由部署 registry 解析锁定版本。内网源须同步所锁定的 Dart Sass、Less、SFC 解析器及其依赖；认证通过受控 npm 配置提供，勿写入仓库。
+
+```yaml
+component-hub:
+  preview:
+    bundle:
+      node-executable: /usr/bin/node
+      style-tool-directory: /opt/preview-style-tools
+      # 仅在仓库构建原本注入了全局 Sass 变量时按实际配置：
+      # style-additional-data:
+      #   scss: '@use "@/styles/variables" as *;'
+```
+
+`style-tool-directory` 留空时解析入口所属 package/workspace 中的编译器；指定受控目录后优先使用该工具链。仅有样式预处理、没有第三方 JS import 的组件也会走依赖安装和样式编译。支持 Sass 局部文件、`@use/@forward/@import`、仓库别名、`~@scope/package/...`、Less 导入以及外部 `<style src>`。仓库链接/路径不能越界，Less inline JS 和 `@plugin` 被禁止，不执行仓库 webpack/vite 配置；该路径检查不替代操作系统隔离。
+
+webpack `additionalData`/`sass-resources-loader` 注入的变量或 mixin 无法仅从 SFC 猜出，需显式配置 `style-additional-data`。CSS Modules、运行时主题和资产仍受原沙箱能力限制；Stylus、自定义预处理器/可执行插件暂不支持。编译器缺失、变量未定义、导入文件缺失或超时都会在 `${log-directory}/{仓库目录哈希}/styles.log` 留下具体原因，并在预览范围提示中展示。旧包/失败块只跳过未编译样式，保留模板和组件交互，不再让样式导致 `renderSync` 整体报错；不能把降级预览当作视觉完整验收。
+
+部署前后端和上述工具链后，重新扫描/解析并保存组件，旧数据库预览包不会自动生成 CSS。仅更新前端也能让旧包避开该异常，但预处理样式会明确降级。
 
 ### 7.6 异步任务与 SSE
 
@@ -521,24 +603,23 @@ API Key 只允许配置在后端 YAML、外部配置中心、环境变量或密�
 
 ### 9.2 生产配置
 
-生产文件 `application-prod.yml` 使用以下环境变量：
+local / prod 的模型白名单统一放在 `component-hub.ai.models`。`spring.ai.models` 不是本项目读取的配置，不能覆盖默认白名单。两个 profile 均显式声明列表，prod 覆盖默认列表而不是与其合并：
 
-```text
-COMPONENT_HUB_DB_URL
-COMPONENT_HUB_DB_USERNAME
-COMPONENT_HUB_DB_PASSWORD
-COMPONENT_HUB_JWT_SECRET
-COMPONENT_HUB_AI_BASE_URL
-COMPONENT_HUB_AI_API_KEY
-COMPONENT_HUB_AI_MODEL
-COMPONENT_HUB_AI_MODEL_LABEL
-COMPONENT_HUB_AI_PRO_MODEL
-COMPONENT_HUB_AI_PRO_MODEL_LABEL
-COMPONENT_HUB_UPLOAD_DIR
-COMPONENT_HUB_REPOSITORY_CACHE_DIR
+```yaml
+component-hub:
+  ai:
+    models:
+      - code: Qwen3.6-27B-ascend
+        name: Qwen3.6-27B-ascend
+        enabled: true
+      - code: deepseek-v4-flash
+        name: deepseek-v4-flash
+        enabled: true
 ```
 
-默认 Flash / Pro 的 ID 分别为 `deepseek-flash` / `deepseek-v4-pro`。已有 `COMPONENT_HUB_AI_MODEL` 环境变量会覆盖默认值，升级部署时必须同步移除或替换旧模型 ID。模型选项由后端配置接口下发，无需在前端硬编码。
+生产默认模型为列表中的第一个 `Qwen3.6-27B-ascend`，`spring.ai.openai.chat.options.model` 同步设为该值；它仍位于 Spring AI 的客户端参数下，不能把整个 `spring.ai` 搬到 `component-hub.ai`。Qwen 的大小写和模型 ID 原样发送，公司网关地址、API Key 和密钥池保持各环境配置。`deepseek-v4-flash` 沿用 DeepSeek V4 的关闭思考模式参数；Qwen 不携带 DeepSeek 专属参数。模型选项由后端接口下发，无需修改前端硬编码。
+
+本机 `application*.yml` 被 Git 忽略，勿为提交模型改动而强行纳入包含凭据的配置。可交付的无密钥覆盖模板为 `config/ai-models-prod.example.yml`，可随 `--spring.config.additional-location=file:/etc/component-hub/ai-models-prod.yml` 加载。部署时启用 `prod` profile 并同步外部配置；旧外部配置、命令行或环境变量若使用同名 Spring 属性仍可能覆盖新值。自定义 `COMPONENT_HUB_AI_MODEL` 等变量不会在没有 YAML 占位符映射时自动生效。
 
 生产启动前应确认：
 
@@ -764,6 +845,16 @@ NAMES.DIRECTORY_PATH = (TNSNAMES, EZCONNECT)
 ### 仓库连接检测失败
 
 检查仓库 URL、网络、分支和非交互凭据。生产环境默认禁止 `file://`；本地仓库仅用于开发验收。
+
+### Vue 2 仓库预览
+
+仓库解析按入口所属 `package.json` 的 `vue` 依赖识别 Vue 2 / Vue 3；子包优先于 workspace 根声明。版本元数据存入预览包的 `__preview_runtime__.json`，随现有 `filesJson` 保存，无需升级数据库表。无明确声明的旧记录仍默认 Vue 3；跨主版本范围或未知版本无法解析时会明确提示，不静默猜测。
+
+Vue 2 使用独立 iframe 中的 Vue 2.7.16 和 Vue 2 SFC 编译器，兼容常见 Vue 2.6 Options API、`Vue.extend`、`value/input`、自定义 `model`、`.sync` 和作用域插槽；主站继续使用 Vue 3。预置 Element UI 2.15.14（含样式、图标字体以及 `element-ui/lib/button` 等组件导入），Vue 3 仍使用 Element Plus。其他企业依赖继续由服务端安装和打包，不自动执行仓库 main.js 或接入真实路由、Vuex、接口与登录态。依赖这些业务上下文的组件仍需提供独立示例或预览适配层；Vue 2 JSX、class 装饰器、自定义 webpack loader 不在支持范围。Sass/Less 预处理样式按 7.5.1 节在服务端编译。
+
+前端 `npm run dev/build/test` 会从锁定依赖同步 `public/preview-vendor`，服务器只需发布完整 `dist`，无需公网 CDN。Element UI 仅以浏览器 UMD 资源加载在 Vue 2 iframe 内，不能在主站 Vue 3 中 import/use；其 npm peer override 只用于避免离线运行资源与主站 Vue 版本的安装冲突。Vue 2 已停止官方维护，本功能是旧仓库兼容，不建议新项目采用 Vue 2。
+
+部署新的后端 JAR 和前端 dist 后，**重新解析并保存旧 Vue 2 组件**，才能生成版本元数据；只刷新浏览器不会改变数据库中旧预览包。
 
 ## 15. 后续演进建议
 

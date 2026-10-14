@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { JSDOM } from 'jsdom'
@@ -78,7 +81,7 @@ afterAll(async () => {
   await new Promise((resolve) => server.close(resolve))
 })
 
-function waitFor(check: () => boolean, timeout = 20000) {
+function waitFor(check: () => boolean, timeout = 20000, label = '预览渲染') {
   return new Promise<void>((resolve, reject) => {
     const started = Date.now()
     const timer = setInterval(() => {
@@ -89,28 +92,36 @@ function waitFor(check: () => boolean, timeout = 20000) {
       }
       if (Date.now() - started > timeout) {
         clearInterval(timer)
-        reject(new Error('等待预览渲染超时'))
+        reject(new Error('等待' + label + '超时'))
       }
     }, 50)
   })
 }
 
-async function runFrame(name: string, srcdoc: string, payload: Record<string, unknown>) {
+async function runFrame(name: string, srcdoc: string, payload: Record<string, unknown>, exercise?: (dom: JSDOM, messages: Array<Record<string, unknown>>) => Promise<void>) {
   const path = `/frame-${name}.html`
   documents.set(path, srcdoc.replace(/http:\/\/localhost:3000/g, origin))
+  const messages: Array<Record<string, unknown>> = []
   const dom = await JSDOM.fromURL(`${origin}${path}`, {
     runScripts: 'dangerously',
     resources: 'usable',
     pretendToBeVisual: true,
+    beforeParse(window) {
+      window.addEventListener('message', (event: MessageEvent) => messages.push(event.data as Record<string, unknown>))
+      window.addEventListener('error', event => messages.push({ type: 'script-error', message: event.message }))
+    },
   })
-  const messages: Array<Record<string, unknown>> = []
-  dom.window.addEventListener('message', (event: MessageEvent) => messages.push(event.data as Record<string, unknown>))
-  await waitFor(() => messages.some((item) => item.type === 'ready'))
+  try {
+    await waitFor(() => messages.some((item) => item.type === 'ready' || item.type === 'script-error'), 5000, name + ' ready')
+    expect(messages.filter(item => item.type === 'script-error')).toEqual([])
   // 同窗口 postMessage 在 jsdom 中不会像真实 iframe 一样填充 source，显式构造父窗口消息。
   dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: payload, source: dom.window }))
-  await waitFor(() => messages.some((item) => item.type === 'rendered' || item.type === 'error'))
+  try {
+    await waitFor(() => messages.some((item) => item.type === 'rendered' || item.type === 'error'), 10000, name + ' rendered')
+  } catch (error) { throw new Error(String(error) + ' messages=' + JSON.stringify(messages) + ' body=' + dom.window.document.body.textContent?.slice(0, 200)) }
   // 留出一个事件循环，捕获“先 error 后错误地继续 rendered”的时序回归。
   await new Promise((resolve) => setTimeout(resolve, 20))
+  if (exercise) await exercise(dom, messages)
   const result = {
     text: (dom.window.document.body.textContent ?? '').replace(/\s+/g, ' ').trim(),
     errors: messages.filter((item) => item.type === 'error').map((item) => String(item.message)),
@@ -118,11 +129,174 @@ async function runFrame(name: string, srcdoc: string, payload: Record<string, un
     warnings: messages.filter((item) => item.type === 'warning').map((item) => String(item.message)),
     rendered: messages.some((item) => item.type === 'rendered'),
   }
-  dom.window.close()
   return result
+  } finally { dom.window.close() }
 }
 
 describe('preview runtimes', () => {
+  it.runIf(existsSync(resolve('../component-hub-server/config/preview-style-tools/node_modules/sass'))).each([2, 3])('renders actual server-compiled scoped Sass CSS in Vue %s without downgrading', async (major) => {
+    const repository = await mkdtemp(join(tmpdir(), 'hub-style-frame-'))
+    try {
+      await mkdir(join(repository, 'src/theme'), { recursive: true })
+      await writeFile(join(repository, 'src/theme/_tokens.scss'), '$brand: rgb(12, 34, 56);')
+      const key = 'src/checkList.vue'
+      const source = `<template><div class="check-list"><span class="row">编译后的联系人</span></div></template><style lang="scss" scoped>@use '@theme/tokens' as *;.check-list {color:$brand;.row {padding:2px;}}</style>`
+      const output = execFileSync(process.execPath, [resolve('../component-hub-server/src/main/resources/preview/style-compiler.cjs')], {
+        input: JSON.stringify({ repository, toolDirectory: resolve('../component-hub-server/config/preview-style-tools'),
+          aliases: { '@theme': 'src/theme' }, additionalData: {}, maxBytes: 4 * 1024 * 1024,
+          jobs: [{ key, source, packageDirectory: repository }],
+        }), encoding: 'utf8', timeout: 10000,
+      })
+      const compiled = JSON.parse(output)
+      expect(compiled.warnings).toEqual([])
+      const preview = { entryFile: key, files: { ...compiled.files, '__preview_runtime__.json': JSON.stringify({ vueMajor: major }) }, warnings: [], defaultSlot: '' }
+      const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'CheckList', preview, attributes: [], events: [], slots: [] } })
+      const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+      wrapper.unmount()
+      const result = await runFrame('compiled-sass-' + major, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+        sourceKey: 'compiled', forceReload: true, preview, vueMajor: major, componentProps: {}, slots: {}, events: [],
+      }, async dom => {
+        const node = dom.window.document.querySelector('.check-list') as Element
+        expect(dom.window.getComputedStyle(node).color).toBe('rgb(12, 34, 56)')
+        expect(dom.window.getComputedStyle(node.querySelector('.row')!).padding).toBe('2px')
+        expect([...node.attributes].some(attribute => attribute.name.startsWith('data-v-'))).toBe(true)
+      })
+      expect(result.errors).toEqual([])
+      expect(result.notes).toEqual([])
+      expect(result.rendered).toBe(true)
+    } finally { await rm(repository, { recursive: true, force: true }) }
+  }, 60000)
+
+  it.each([2, 3])('keeps a Vue %s legacy SCSS style from causing renderSync failures', async (major) => {
+    const stylesPreview = {
+      entryFile: 'src/components/contact-list/checkList.vue',
+      files: {
+        '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+        'src/components/contact-list/checkList.vue': `<template><div class="check-list">联系人列表</div></template><script>export default { name: 'CheckList' }</script><style lang="scss" scoped>$brand: red; .check-list { color: $brand; .row { margin: 2px; } }</style><style>.check-list { padding: 3px; }</style>`,
+      }, defaultSlot: '', warnings: [],
+    }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'CheckList', preview: stylesPreview, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('legacy-scss-' + major, srcdoc, {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1, sourceKey: 'scss', forceReload: true,
+      preview: stylesPreview, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    }, async dom => {
+      expect([...dom.window.document.querySelectorAll('style')].some(style => style.textContent?.includes('padding: 3px'))).toBe(true)
+      expect([...dom.window.document.querySelectorAll('style')].some(style => style.textContent?.includes('$brand'))).toBe(false)
+    })
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('联系人列表')
+    expect(result.notes.join('|')).toContain('style lang="scss"')
+    expect(result.notes.join('|')).toContain('已跳过')
+  }, 60000)
+
+  it('keeps uncompiled Less in a Vue 2 example from blocking its template', async () => {
+    const source = '<template><div>旧工程示例</div></template><style lang="less">@tone:red;.example{color:@tone;}</style>'
+    const wrapper = mount(ExampleStaticPreview, { props: { example: { title: '样式', framework: 'Vue 2', description: '', sourceCode: source }, componentCode: 'CheckList' } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('legacy-less-example', srcdoc, { source: 'component-hub-example-host', type: 'render', renderId: 1, vueMajor: 2,
+      exampleFile: 'example.vue', exampleSource: source, componentCode: 'CheckList', componentEntry: '', componentFiles: {},
+    })
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.notes.join('|')).toContain('less')
+  }, 60000)
+
+  const vue2Preview = {
+    entryFile: 'src/LegacyBox.vue',
+    files: {
+      '__preview_runtime__.json': '{"vueMajor":2,"vueVersion":"^2.6.14"}',
+      'src/LegacyBox.vue': `<template><section class="legacy"><el-button class="counter" @click="count++">{{text}}:{{count}}</el-button><button class="model" @click="$emit('input', '新值')">{{value}}</button><slot/><slot name="footer" :count="count"/></section></template>
+<script>import Vue from 'vue'; import Button from 'element-ui/lib/button'; import 'element-ui/lib/theme-chalk/button.css'; export default Vue.extend({ components: { ElButton: Button }, props: ['text', 'value'], data() { return { count: 0 } } });</script>`,
+    } as Record<string, string>, defaultSlot: '', warnings: [],
+  }
+
+  it('runs Vue 2 Options API, Element UI, slots, input and updates without resetting state', async () => {
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'LegacyBox', preview: vue2Preview, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    expect(srcdoc).toContain('/preview-vendor/vue2-sfc-loader.js')
+    expect(srcdoc).not.toContain('/preview-vendor/element-plus.min.js')
+    wrapper.unmount()
+    const payload = {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'legacy', forceReload: true, preview: vue2Preview, vueMajor: 2,
+      componentProps: { text: '旧工程', value: '初值' }, slots: { default: '默认插槽', footer: '尾部插槽' }, events: [],
+    }
+    const result = await runFrame('vue2-component', srcdoc, payload, async (dom, messages) => {
+      const button = dom.window.document.querySelector('.counter') as HTMLButtonElement
+      expect(button.className).toContain('el-button')
+      expect(dom.window.document.querySelector('link')?.href).toContain('element-ui.css')
+      button.click()
+      await waitFor(() => button.textContent?.includes(':1') ?? false, 3000, 'Vue2 点击计数 ' + button.textContent)
+      ;(dom.window.document.querySelector('.model') as HTMLButtonElement).click()
+      await waitFor(() => messages.some(item => item.type === 'event'), 3000, 'Vue2 input 事件')
+      expect(messages.find(item => item.type === 'event')).toMatchObject({ name: 'input', modelProp: 'value', value: '新值' })
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: dom.window, data: {
+        ...payload, renderId: 2, forceReload: false, preview: undefined, componentProps: { text: '参数更新', value: '新值' },
+      } }))
+      await waitFor(() => messages.some(item => item.type === 'rendered' && item.renderId === 2), 3000, 'Vue2 参数更新 ' + JSON.stringify(messages))
+      expect(dom.window.document.querySelector('.counter')).toBe(button)
+      expect(button.textContent).toContain('参数更新:1')
+    })
+    expect(result.errors).toEqual([])
+    expect(result.text).toContain('默认插槽尾部插槽')
+  }, 60000)
+
+  it('runs Vue 2 examples with v-model, scoped slots and globally registered source components', async () => {
+    const wrapper = mount(ExampleStaticPreview, { props: {
+      example: { title: '旧工程', framework: 'Vue 2', description: '', sourceCode: '<legacy-box />' },
+      componentCode: 'LegacyBox', preview: vue2Preview,
+    } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('vue2-example', srcdoc, {
+      source: 'component-hub-example-host', type: 'render', renderId: 1, vueMajor: 2,
+      exampleFile: 'example.vue', componentCode: 'LegacyBox', entryName: 'LegacyBox',
+      componentEntry: vue2Preview.entryFile, componentFiles: vue2Preview.files,
+      exampleSource: `<template><div><legacy-box text="示例" v-model="value"><template slot="footer" slot-scope="scope">计数:{{scope.count}}</template></legacy-box><p class="result">{{value}}</p></div></template><script>export default { data() { return { value: '示例值' } } }</script>`,
+    }, async (dom) => {
+      ;(dom.window.document.querySelector('.model') as HTMLButtonElement).click()
+      await waitFor(() => dom.window.document.querySelector('.result')?.textContent === '新值', 3000, 'Vue2 示例 v-model')
+      ;(dom.window.document.querySelector('.counter') as HTMLButtonElement).click()
+      await waitFor(() => dom.window.document.body.textContent?.includes('计数:1') ?? false, 3000, 'Vue2 示例作用域插槽')
+    })
+    expect(result.errors).toEqual([])
+    expect(result.warnings).toEqual([])
+    expect(result.rendered).toBe(true)
+  }, 60000)
+
+  it('captures Vue 2 custom model and .sync events and can force a clean reload', async () => {
+    const custom = { ...vue2Preview, files: {
+      '__preview_runtime__.json': '{"vueMajor":2}',
+      [vue2Preview.entryFile]: `<template><div><button class="custom" @click="$emit('change', !checked)">{{checked}}</button><button class="sync" @click="$emit('update:label', '同步值')">{{label}}</button></div></template><script>export default { model: { prop: 'checked', event: 'change' }, props: ['checked', 'label'] }</script>`,
+    } }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'Custom', preview: custom, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const payload = { source: 'component-hub-preview-host', type: 'render', renderId: 1, sourceKey: 'custom', forceReload: true, vueMajor: 2,
+      preview: custom, componentProps: { checked: false, label: '原值' }, slots: {}, events: [] }
+    const result = await runFrame('vue2-custom', srcdoc, payload, async (dom, messages) => {
+      const button = dom.window.document.querySelector('.custom') as HTMLButtonElement
+      button.click()
+      ;(dom.window.document.querySelector('.sync') as HTMLButtonElement).click()
+      await waitFor(() => messages.filter(item => item.type === 'event').length === 2)
+      expect(messages.filter(item => item.type === 'event')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'change', modelProp: 'checked', value: true }),
+        expect.objectContaining({ name: 'update:label', value: '同步值' }),
+      ]))
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: dom.window, data: { ...payload, renderId: 2 } }))
+      await waitFor(() => messages.some(item => item.type === 'rendered' && item.renderId === 2))
+      expect(dom.window.document.querySelector('.custom')).not.toBe(button)
+      expect(dom.window.document.querySelectorAll('.custom')).toHaveLength(1)
+    })
+    expect(result.errors).toEqual([])
+  }, 60000)
+
   it('renders the component preview with alias, style, asset and external deps', async () => {
     const wrapper = mount(DynamicComponentPreview, {
       props: {
@@ -396,6 +570,38 @@ describe('preview runtimes', () => {
     expect(srcdoc).toContain('#preview-root>*{margin:0 auto}')
     expect(srcdoc).not.toContain('#preview-root{display:flex;align-items:center;justify-content:center}')
   })
+
+  it('provides the Node globals that component sources and dependencies expect', async () => {
+    // axios、element-ui 这类依赖会读 process.env.NODE_ENV，沙箱缺 process 会直接 process is not defined
+    const nodeGlobalPreview = {
+      entryFile: 'src/components/EnvBadge/index.vue',
+      files: {
+        'src/components/EnvBadge/index.vue': [
+          '<script setup lang="ts">',
+          "const mode = process.env.NODE_ENV === 'production' ? '生产' : '开发'",
+          "const hasGlobal = typeof global !== 'undefined' ? '有 global' : '无 global'",
+          '</script>',
+          '<template><p>{{ mode }} / {{ hasGlobal }}</p></template>',
+        ].join('\n'),
+      } as Record<string, string>,
+      defaultSlot: '',
+      warnings: [],
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'EnvBadge', preview: nodeGlobalPreview, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('node-globals', srcdoc, {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'env-v1', forceReload: true, preview: nodeGlobalPreview,
+      componentProps: {}, slots: {}, events: [],
+    })
+
+    expect(result.errors).toEqual([])
+    expect(result.text).toContain('生产 / 有 global')
+  }, 60000)
 
   it('explains why the component body itself could not render', async () => {
     // 预览包缺了本地关联文件（旧版盲扫包就是这样）：必须说清缺哪个文件，而不是笼统地说“没有预览源码包”

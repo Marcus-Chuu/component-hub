@@ -3,6 +3,7 @@ import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 
 import { IconAlertTriangle, IconRefresh } from '@tabler/icons-vue'
 import type { ComponentExample, ComponentPreview } from '../api/catalog'
 import { previewResolverPrelude } from './previewModuleResolver'
+import { previewVueMajor, previewRuntimeAssets, previewRuntimePrelude } from './previewRuntime'
 
 type ExampleStatus = 'preparing' | 'rendering' | 'ready' | 'error' | 'unsupported'
 
@@ -22,6 +23,7 @@ const warning = ref('')
 const runtimeNotes = ref<string[]>([])
 const frameHeight = ref(150)
 const frameReady = ref(false)
+const vueMajor = computed(() => previewVueMajor(props.preview, props.example.framework))
 let renderSeq = 0
 let observer: IntersectionObserver | null = null
 
@@ -76,6 +78,7 @@ function postRender() {
     entryName: entryName.value,
     componentEntry: props.preview?.entryFile ?? '',
     componentFiles: JSON.parse(JSON.stringify(props.preview?.files ?? {})),
+    vueMajor: vueMajor.value,
   }, '*')
 }
 
@@ -105,16 +108,17 @@ const frameDocument = computed(() => {
   return `<!doctype html>
 <html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${origin} 'unsafe-inline' 'unsafe-eval'; style-src ${origin} 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'">
-<link rel="stylesheet" href="${origin}/preview-vendor/element-plus.css">
+${previewRuntimeAssets(origin, vueMajor.value)}
 <style>html,body{width:100%;margin:0}body{box-sizing:border-box;padding:24px;color:#344054;background:#fff;font:14px/1.6 Inter,"PingFang SC","Microsoft YaHei",sans-serif}#example-root{min-height:52px}*{box-sizing:border-box}.runtime-empty{color:#98a2b3;font-size:13px}</style>
-<script src="${origin}/preview-vendor/vue.global.prod.js"><\/script>
-<script src="${origin}/preview-vendor/vue3-sfc-loader.js"><\/script>
-<script src="${origin}/preview-vendor/element-plus.min.js"><\/script>
 </head><body><div id="example-root"><span class="runtime-empty">正在准备示例环境…</span></div>
 <script>
 (() => {
   const send = (type, data) => parent.postMessage(Object.assign({ source: 'component-hub-example-runtime', type: type }, data || {}), '*');
+  // 组件源码与第三方依赖常引用 Node 全局变量（axios、element-ui 等会读 process.env.NODE_ENV），沙箱里补最小实现
+  if (!window.process) window.process = { env: { NODE_ENV: 'production' }, platform: 'browser', browser: true, versions: {}, argv: [], cwd: () => '/', nextTick: fn => setTimeout(fn, 0) };
+  if (!window.global) window.global = window;
 ${previewResolverPrelude}
+${previewRuntimePrelude}
   const root = () => document.getElementById('example-root');
   let activeRenderId;
   const reportHeight = () => {
@@ -135,15 +139,15 @@ ${previewResolverPrelude}
     let failed = false;
     const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
     try {
-      const Vue = window.Vue;
-      const loader = window['vue3-sfc-loader'];
+      if (data.vueMajor === 0) throw new Error('无法确定 Vue 主版本，请明确仓库 vue 依赖并重新解析');
+      const { Vue, loader } = runtime;
       if (!Vue || !loader) throw new Error('示例静态运行环境加载失败');
       const files = Object.assign({}, data.componentFiles || {});
       files[data.exampleFile] = data.exampleSource;
       document.querySelectorAll('style[data-preview-style]').forEach(node => node.remove());
       const notes = [];
       const options = {
-        moduleCache: { vue: Vue, 'element-plus': window.ElementPlus },
+        moduleCache: { ...runtime.moduleCache },
         getFile: url => previewResolveModule(files, url, notes),
         addStyle: textContent => { const node = document.createElement('style'); node.textContent = textContent; node.setAttribute('data-preview-style', 'sfc'); document.head.appendChild(node); },
         log: (type, ...args) => { if (type === 'error') reportError(args.map(String).join(' ')); },
@@ -159,19 +163,18 @@ ${previewResolverPrelude}
         }
       }
       const exampleModule = await loader.loadModule(data.exampleFile, options);
-      if (app) { app.unmount(); app = null; }
+      if (app) { runtime.destroy(app); app = null; }
       const mountPoint = root();
       mountPoint.innerHTML = '';
-      app = Vue.createApp(exampleModule.default || exampleModule);
-      if (window.ElementPlus) app.use(window.ElementPlus);
-      const component = componentModule ? (componentModule.default || componentModule) : null;
+      const components = {};
+      const component = componentModule ? runtime.component(componentModule) : null;
       if (component) {
         const names = [data.componentCode, previewPascalCase(data.componentCode), data.entryName, previewPascalCase(data.entryName), 'HubComponent'];
-        names.forEach(name => { if (!name) return; try { app.component(name, component); } catch (error) { /* 非法组件名直接跳过 */ } });
+        names.forEach(name => { if (name) components[name] = component; });
       }
-      app.config.errorHandler = reportError;
-      app.config.warnHandler = () => {};
-      app.mount(mountPoint);
+      app = runtime.create(runtime.component(exampleModule), components);
+      runtime.configure(app, reportError);
+      runtime.mount(app, mountPoint);
       // 组件本体加载失败时必须说出真正的原因，否则维护者只会看到“没有可用的预览源码包”
       const referenced = previewPlainText(data.componentCode)
         && previewPlainText(data.exampleSource).indexOf(previewPlainText(data.componentCode)) >= 0;
@@ -196,8 +199,14 @@ ${previewResolverPrelude}
 <\/script></body></html>`
 })
 
+watch(vueMajor, () => {
+  frameReady.value = false
+  status.value = 'preparing'
+  renderSeq++
+}, { flush: 'sync' })
+
 watch(
-  () => [props.componentCode, props.example.sourceCode, props.preview] as const,
+  () => [props.componentCode, props.example.sourceCode, props.example.framework, props.preview] as const,
   () => {
     warning.value = ''
     runtimeNotes.value = []
@@ -240,7 +249,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="host" class="example-preview" :class="`is-${status}`">
     <template v-if="runtimeAvailable && visible">
-      <iframe ref="iframe" class="example-frame" :style="{ height: `${frameHeight}px`, visibility: status === 'error' ? 'hidden' : 'visible' }" title="示例静态运行效果" sandbox="allow-scripts" :srcdoc="frameDocument" />
+      <iframe :key="vueMajor" ref="iframe" class="example-frame" :style="{ height: `${frameHeight}px`, visibility: status === 'error' ? 'hidden' : 'visible' }" title="示例静态运行效果" sandbox="allow-scripts" :srcdoc="frameDocument" />
       <div v-if="status === 'rendering' || status === 'preparing'" class="example-overlay"><IconRefresh class="spin" :size="17" /><span>正在渲染示例…</span></div>
       <div v-else-if="status === 'error'" class="example-overlay error"><IconAlertTriangle :size="17" /><span>{{ message || '示例暂不可运行，请参考下方源码。' }}</span><button type="button" @click="postRender"><IconRefresh :size="14" />重试</button></div>
     </template>

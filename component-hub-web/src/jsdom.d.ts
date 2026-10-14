@@ -11,6 +11,8 @@ declare module 'jsdom' {
     pretendToBeVisual?: boolean
     /** 文档 URL */
     url?: string
+    /** Register message/error listeners before fast classic scripts execute. */
+    beforeParse?: (window: Window & typeof globalThis) => void
   }
 
   export class JSDOM {

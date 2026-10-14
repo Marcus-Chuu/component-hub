@@ -40,7 +40,7 @@ async function resolve(runtime: PreviewRuntime, request: string, notes: string[]
 describe('previewModuleResolver', () => {
   it('evaluates the serialized prelude without module scope references', () => {
     const runtime = loadRuntime()
-    expect(runtime.PREVIEW_VENDOR_MODULES).toEqual(['vue', 'element-plus'])
+    expect(runtime.PREVIEW_VENDOR_MODULES).toEqual(['vue', 'element-plus', 'element-ui'])
     expect(runtime.previewPascalCase('nbcb-button')).toBe('NbcbButton')
   })
 
@@ -80,11 +80,38 @@ describe('previewModuleResolver', () => {
     expect(await resolve(runtime, 'src/components/Button/index.scss', notes)).toEqual({ type: '.mjs', content: '' })
     expect(await resolve(runtime, 'src/assets/logo.svg?url', notes)).toEqual({ type: '.mjs', content: 'export default "";' })
     expect(await resolve(runtime, 'src/data/raw.txt?raw', notes)).toEqual({ type: '.mjs', content: 'export default "";' })
-    // SFC 的 lang="scss" 会以预处理器的名字请求依赖，不能当成企业依赖报给维护者
-    expect(await resolve(runtime, 'scss', notes)).toEqual({ type: '.mjs', content: 'export default {};' })
-    expect(document.querySelectorAll('style[data-preview-style]')).toHaveLength(2)
+    // An empty preprocessor object triggers renderSync errors; fail explicitly if this guard is bypassed.
+    expect(() => runtime.previewResolveModule(files, 'scss', notes)).toThrow('服务端预编译')
+    expect(document.querySelectorAll('style[data-preview-style]')).toHaveLength(1)
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('index.scss')
+  })
+
+  it('skips uncompiled inline SCSS but preserves scoped CSS and style-like script strings', async () => {
+    const runtime = loadRuntime()
+    const notes: string[] = []
+    const source = `<template><div><template v-if="true"><span>内容</span></template></div></template>
+<script>const sample = '<style lang="scss">$x: red;</style>'; export default { data() { return { sample } } }</script>
+<style lang="scss" scoped>$x: red; .box { color: $x; }</style><style scoped>.box { margin: 2px; }</style>`
+    const module = await resolve(runtime, 'Test.vue', notes, { 'Test.vue': source })
+    expect(module.content).toContain(`const sample = '<style lang="scss">$x: red;</style>'`)
+    expect(module.content).toContain('<style scoped></style>')
+    expect(module.content).toContain('<style scoped>.box { margin: 2px; }</style>')
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toContain('已跳过')
+  })
+
+  it('injects marked server CSS under legacy extensions and inlines external SFC style src', async () => {
+    const runtime = loadRuntime()
+    const notes: string[] = []
+    const compiled = '/* component-hub:compiled-css */\n.box { color: red; }'
+    const scope = { 'src/Box.vue': '<template><div/></template><style lang="scss" src="./theme.scss" scoped />', 'src/theme.scss': compiled }
+    const module = await resolve(runtime, 'src/Box.vue', notes, scope)
+    expect(module.content).toContain('<style scoped >' + compiled + '</style>')
+    expect(module.content).not.toContain('lang="scss"')
+    await resolve(runtime, 'src/theme.scss', notes, scope)
+    expect(document.querySelector('style[data-preview-style="src/theme.scss"]')?.textContent).toBe(compiled)
+    expect(notes).toEqual([])
   })
 
   it('forces a compilable module type for json and unsupported sources', async () => {

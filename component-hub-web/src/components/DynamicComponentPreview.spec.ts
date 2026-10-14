@@ -49,6 +49,34 @@ function frameHarness(wrapper: ReturnType<typeof mountPreview>) {
 }
 
 describe('DynamicComponentPreview', () => {
+  it('recreates the isolated frame when switching Vue major versions', async () => {
+    const wrapper = mountPreview()
+    const oldFrame = wrapper.find('iframe').element
+    const oldHarness = frameHarness(wrapper)
+    oldHarness.ready()
+    await wrapper.setProps({ preview: { ...preview, files: { ...preview.files, '__preview_runtime__.json': '{"vueMajor":2}' } } })
+    expect(wrapper.find('iframe').element).not.toBe(oldFrame)
+    expect(wrapper.find('iframe').attributes('srcdoc')).toContain('/preview-vendor/vue2.min.js')
+    expect(oldHarness.postMessage).toHaveBeenCalledTimes(1)
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    expect(harness.payload(0).vueMajor).toBe(2)
+    expect(harness.payload(0).preview).toBeDefined()
+    await wrapper.setProps({ preview })
+    expect(wrapper.find('iframe').attributes('srcdoc')).toContain('/preview-vendor/vue.global.prod.js')
+    wrapper.unmount()
+  })
+
+  it('synchronizes a Vue 2 custom model event into the controls', async () => {
+    const wrapper = mountPreview()
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    harness.send({ source: 'component-hub-preview-runtime', type: 'event', renderId: harness.payload(0).renderId,
+      name: 'change', modelProp: 'text', value: '双向绑定', payload: '[]' })
+    await nextTick()
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1).componentProps).toMatchObject({ text: '双向绑定' })
+    wrapper.unmount()
+  })
   it('sends the source package when compiling and skips it on parameter-only renders', async () => {
     const wrapper = mountPreview()
     const harness = frameHarness(wrapper)

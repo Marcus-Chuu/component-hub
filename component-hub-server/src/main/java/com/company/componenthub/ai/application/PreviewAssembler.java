@@ -38,7 +38,7 @@ public class PreviewAssembler {
     /**
      * 允许引用的外部模块
      */
-    private static final Set<String> ALLOWED_EXTERNAL_MODULES = Set.of("vue", "element-plus");
+    private static final Set<String> ALLOWED_EXTERNAL_MODULES = Set.of("vue", "element-plus", "element-ui");
 
     /**
      * 沙箱未预置依赖的提示前缀，服务端打包成功后会由打包器重写

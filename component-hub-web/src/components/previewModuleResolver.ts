@@ -15,7 +15,7 @@ const PREVIEW_ASSET_EXTENSIONS = [
 ]
 
 /** 沙箱已预置的运行时模块（由 moduleCache 提供） */
-const PREVIEW_VENDOR_MODULES = ['vue', 'element-plus']
+const PREVIEW_VENDOR_MODULES = ['vue', 'element-plus', 'element-ui']
 
 /** 沙箱无法解析的企业外部依赖：返回可调用的空实现，避免整个预览挂掉 */
 const PREVIEW_STUB_SOURCE = [
@@ -94,6 +94,60 @@ const previewIsUnsupportedModule = (key: string) => {
 const previewIsPreprocessorName = (value: string) => {
   const clean = String(value || '').toLowerCase()
   return clean === 'scss' || clean === 'sass' || clean === 'less' || clean === 'stylus' || clean === 'styl' || clean === 'postcss'
+}
+
+const PREVIEW_COMPILED_CSS = '/* component-hub:compiled-css */'
+/** Do not let the browser compiler invoke unavailable Node Sass/Less/Stylus APIs.
+ * Walk top-level SFC blocks, skipping script literals and nested template blocks.
+ * Server-compiled styles have no lang/src; legacy bundles degrade with an explicit note.
+ */
+const previewPrepareSfcStyles = (source: string, entry: string, files: Record<string, string>, notes: string[]) => {
+  const opening = /<!--[\s\S]*?-->|<([a-z][\w-]*)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi
+  const edits: Array<{ start: number; end: number; text: string }> = []
+  let match: RegExpExecArray | null
+  while ((match = opening.exec(source))) {
+    if (match[0].startsWith('<!--')) continue
+    const tag = match[1]!.toLowerCase()
+    const selfClosing = /\/\s*>$/.test(match[0])
+    let endStart = opening.lastIndex
+    let end = opening.lastIndex
+    if (!selfClosing) {
+      const closing = new RegExp(`<!--[\\s\\S]*?-->|<\\/?${tag}\\b(?:[^"'<>]|"[^"]*"|'[^']*')*>`, 'gi')
+      closing.lastIndex = opening.lastIndex
+      let depth = 1
+      let token: RegExpExecArray | null
+      while ((token = closing.exec(source))) {
+        if (token[0].startsWith('<!--')) continue
+        if (token[0].startsWith('</')) depth--
+        else if (tag === 'template' && !/\/\s*>$/.test(token[0])) depth++
+        if (depth === 0) { endStart = token.index; end = closing.lastIndex; break }
+      }
+      if (depth !== 0) break // Leave malformed SFCs to the real compiler's diagnostics.
+    }
+    if (tag === 'style') {
+      const attribute = (name: string) => {
+        const value = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(match![0])
+        return value ? (value[1] ?? value[2] ?? value[3] ?? '') : ''
+      }
+      const lang = attribute('lang').toLowerCase()
+      const src = attribute('src')
+      if (src || (lang && lang !== 'css')) {
+        let css = ''
+        if (src) {
+          const request = src.startsWith('.') ? previewResolveRelative(entry, src) : src
+          const key = previewFindKey(files, request)
+          if (key && (previewIsPlainStyle(key) || String(files[key]).startsWith(PREVIEW_COMPILED_CSS))) css = String(files[key])
+          else previewNote(notes, `${entry} style src="${src}"（关联样式未编译或缺失，已跳过；重新解析或检查服务端样式编译日志）`)
+        } else previewNote(notes, `${entry} style lang="${lang}"（服务端未生成 CSS，已跳过该样式块；重新解析并检查 Sass/Less 编译器与全局变量配置，组件逻辑继续运行）`)
+        const head = match[0].replace(/\s+(?:lang|src)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/\/\s*>$/, '>')
+        edits.push({ start: match.index, end, text: head + css + '</style>' })
+      }
+    }
+    opening.lastIndex = end
+  }
+  let output = source
+  for (const edit of edits.reverse()) output = output.slice(0, edit.start) + edit.text + output.slice(edit.end)
+  return output
 }
 
 /** 按文件路径推断沙箱编译器支持的模块类型：沙箱把 .js 当脚本解析，因此统一按 ESM 交给编译器 */
@@ -318,8 +372,7 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   const raw = String(request || '')
   const clean = previewNormalizeRequest(raw)
   if (!clean) throw new Error('无法解析的依赖声明：' + raw)
-  // 样式预处理器自身（SFC 的 lang="scss" 会请求它）：沙箱没有内置，返回空模块且不打扰维护者
-  if (previewIsPreprocessorName(clean)) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default {};')
+  if (previewIsPreprocessorName(clean)) throw new Error('浏览器不能执行 ' + clean + ' 预处理器，请在服务端预编译样式后重新解析组件')
   if (previewIsAssetRequest(raw)) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
   const key = previewFindKey(files, raw)
   if (key) {
@@ -329,8 +382,8 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
       return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
     }
     if (previewIsPreprocessedStyle(key)) {
-      previewInjectStyle(key, source)
-      previewNote(notes, key + '（样式未经过构建期编译，效果可能与实际不一致）')
+      if (source.startsWith(PREVIEW_COMPILED_CSS)) previewInjectStyle(key, source)
+      else previewNote(notes, key + '（未编译为 CSS，已跳过该样式；重新解析并检查服务端样式编译日志）')
       return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
     }
     if (previewIsAssetRequest(key)) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
@@ -343,7 +396,7 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
       const code = previewInlineTypeImports(source, key, files)
       // 模板表达式里的 TS 断言会让沙箱模板编译器直接语法报错
       return previewModule(previewModuleType(key), key.toLowerCase().endsWith('.vue')
-        ? previewStripTemplateTypeAssertions(code) : code)
+        ? previewStripTemplateTypeAssertions(previewPrepareSfcStyles(code, key, files, notes)) : code)
     }
     return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
   }
@@ -355,6 +408,15 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   // 服务端已把企业依赖打包进预览包，直接取用
   const vendor = previewFindVendorFile(files, clean)
   if (vendor) return previewModule('.mjs', String(files[vendor]))
+  // Element UI's babel-plugin-component imports lib/button and theme-chalk/button.css.
+  // The matching Vue 2 runtime already loads the whole plugin and its CSS from the same origin.
+  if (/^element-ui\/.*\.(css|scss)$/.test(clean)) return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
+  const elementComponent = /^element-ui\/lib\/([\w-]+)(?:\/index)?(?:\.js)?$/.exec(clean)
+  if (elementComponent && elementComponent[1] !== 'index') {
+    const name = previewPascalCase(elementComponent[1]!)
+    return previewModule(PREVIEW_SYNTHETIC_TYPE, `import ElementUI from 'element-ui'; export default ElementUI[${JSON.stringify(name)}];`)
+  }
+  if (/^vue\/dist\/vue[^/]*\.js$/.test(clean)) return previewModule(PREVIEW_SYNTHETIC_TYPE, "export * from 'vue'; import Vue from 'vue'; export default Vue;")
   const name = previewPackageName(clean)
   if (PREVIEW_VENDOR_MODULES.indexOf(name) >= 0) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default {};')
   // 裸源码文件名是仓库内关联文件，缺失时要说清是预览包不全，而不是沙箱没预置企业依赖

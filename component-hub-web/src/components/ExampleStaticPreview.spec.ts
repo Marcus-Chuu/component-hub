@@ -47,6 +47,27 @@ function frameHarness(wrapper: Wrapper) {
 }
 
 describe('ExampleStaticPreview', () => {
+  it('uses Vue 2 for standalone examples and replaces the frame on framework changes', async () => {
+    const wrapper = mountPreview({ framework: 'Vue 2' })
+    const oldFrame = wrapper.find('iframe').element
+    expect(wrapper.find('iframe').attributes('srcdoc')).toContain('/preview-vendor/element-ui.js')
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    await wrapper.setProps({ example: sampleExample({ framework: 'Vue 3' }) })
+    expect(wrapper.find('iframe').element).not.toBe(oldFrame)
+    expect(wrapper.find('iframe').attributes('srcdoc')).toContain('/preview-vendor/element-plus.min.js')
+    expect(harness.postMessage).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('repository metadata takes precedence over an unversioned example label', () => {
+    const wrapper = mount(ExampleStaticPreview, { props: {
+      componentCode: 'Button', example: sampleExample(),
+      preview: { ...preview, files: { ...preview.files, '__preview_runtime__.json': '{"vueMajor":2}' } },
+    } })
+    expect(wrapper.find('iframe').attributes('srcdoc')).toContain('/preview-vendor/vue2-sfc-loader.js')
+    wrapper.unmount()
+  })
   it('renders a sandboxed frame with the vendored runtime', () => {
     const wrapper = mountPreview()
     const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''

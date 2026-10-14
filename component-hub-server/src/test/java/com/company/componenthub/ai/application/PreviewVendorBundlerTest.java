@@ -62,6 +62,7 @@ class PreviewVendorBundlerTest {
         properties.setTrustedBuildEnvironment(true);
         properties.setInstallDependencies(false);
         properties.setTimeout(Duration.ofSeconds(30));
+        properties.setLogDirectory("target/preview-build-test");
         return properties;
     }
 
@@ -95,6 +96,31 @@ class PreviewVendorBundlerTest {
         assertThat(PreviewVendorBundler.vendorKey("@company/ui")).isEqualTo("__preview_vendor__/~acompany~sui.mjs");
         assertThat(PreviewVendorBundler.vendorKey("lodash-es/debounce")).isEqualTo("__preview_vendor__/lodash-es~sdebounce.mjs");
         assertThat(PreviewVendorBundler.vendorKey("weird~name")).isEqualTo("__preview_vendor__/weird~~name.mjs");
+    }
+
+    @Test
+    void sharesFailedInstallBetweenStylesAndJsButRetriesInANewParse(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("package.json"), "{\"name\":\"legacy\",\"packageManager\":\"yarn@1.22.19\"}");
+        Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1\n");
+        var properties = properties();
+        properties.setInstallDependencies(true);
+        var calls = new ArrayList<List<String>>();
+        var bundler = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> {
+            calls.add(command);
+            Files.writeString(stderr, "warning node-sass@4.14.1: deprecated\n".repeat(100)
+                    + "error Your lockfile needs to be updated, but yarn was run with --frozen-lockfile.\n");
+            return 1;
+        });
+        var source = preview(Map.of("src/Widget.vue", "<template><div/></template><script>import axios from 'axios';import mobile from 'mand-mobile';export default {}</script><style lang='scss'>.box{color:red;}</style>"));
+        var result = bundler.enrich(source, root);
+        assertThat(calls).hasSize(1);
+        assertThat(calls.getFirst()).contains("--frozen-lockfile", "--ignore-scripts");
+        assertThat(result.warnings().stream().filter(note -> note.startsWith("仓库依赖安装失败："))).hasSize(1);
+        assertThat(result.warnings()).anyMatch(note -> note.contains("Your lockfile needs to be updated") && note.contains("锁文件"));
+        assertThat(result.warnings()).noneMatch(note -> note.contains("node-sass"));
+        assertThat(root.resolve("node_modules/.component-hub-install")).doesNotExist();
+        bundler.enrich(source, root);
+        assertThat(calls).hasSize(2);
     }
 
     @Test
@@ -345,6 +371,94 @@ class PreviewVendorBundlerTest {
         assertThat(bundle).isNotNull();
         assertThat(bundle).contains("defineStore");
         assertThat(bundle.length()).isGreaterThan(1024);
+        assertThat(result.warnings()).isEmpty();
+    }
+
+    @Test
+    void installsAndBundlesInNestedFrontendDirectory(@TempDir Path root) throws IOException {
+        Path frontend = root.resolve("frontend"); Files.createDirectories(frontend);
+        Files.writeString(root.resolve("package.json"), "{\"name\":\"unrelated-backend\"}");
+        Files.writeString(frontend.resolve("package.json"), "{\"name\":\"frontend\"}");
+        var properties = properties(); properties.setInstallDependencies(true);
+        List<Path> directories = new ArrayList<>();
+        var bundler = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> {
+            directories.add(work);
+            if (command.contains("install")) prepareRepository(work, shimName());
+            else writeBundle(command, "export default 42");
+            return 0;
+        });
+        var source = new CatalogDtos.ComponentPreview("frontend/src/Widget.vue", Map.of("frontend/src/Widget.vue", "import util from 'corp-utils'"), "", List.of());
+        assertThat(bundler.enrich(source, root).files()).containsKey(PreviewVendorBundler.vendorKey("corp-utils"));
+        assertThat(directories).containsExactly(frontend.toRealPath(), frontend.toRealPath());
+    }
+
+    @Test
+    void installsWorkspaceOnceAndResolvesFromOwningPackage(@TempDir Path root) throws IOException {
+        Path app = root.resolve("packages/ui"); Files.createDirectories(app);
+        Files.writeString(root.resolve("package.json"), "{\"workspaces\":[\"packages/*\"]}");
+        Files.writeString(app.resolve("package.json"), "{}");
+        var properties = properties(); properties.setInstallDependencies(true);
+        List<Path> installs = new ArrayList<>(); List<Path> builds = new ArrayList<>();
+        var bundler = bundler(properties, (command, work, stdin, stdout, stderr, timeout) -> {
+            if (command.contains("install")) { installs.add(work); prepareRepository(work, shimName()); }
+            else { builds.add(work); writeBundle(command, "export default 42"); }
+            return 0;
+        });
+        var source = new CatalogDtos.ComponentPreview("packages/ui/src/Widget.vue", Map.of("packages/ui/src/Widget.vue", "import a from 'corp-a'; import b from 'corp-b'"), "", List.of());
+        var result = bundler.enrich(source, root);
+        assertThat(result.files()).containsKeys(PreviewVendorBundler.vendorKey("corp-a"), PreviewVendorBundler.vendorKey("corp-b"));
+        assertThat(installs).containsExactly(root.toRealPath());
+        assertThat(builds).containsExactly(app.toRealPath(), app.toRealPath());
+    }
+
+    @Test
+    void rejectsAmbiguousVersionsAcrossPackagesRatherThanPickingFirst(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("package.json"), "{\"workspaces\":[\"packages/*\"]}");
+        Files.createDirectories(root.resolve("node_modules"));
+        for (String name : List.of("a", "b")) {
+            Files.createDirectories(root.resolve("packages/" + name + "/node_modules/corp-utils"));
+            Files.writeString(root.resolve("packages/" + name + "/package.json"), "{}");
+        }
+        var source = new CatalogDtos.ComponentPreview("packages/a/src/Widget.vue", Map.of("packages/a/src/Widget.vue", "import a from 'corp-utils'", "packages/b/src/util.js", "import a from 'corp-utils'"), "", List.of());
+        var result = bundler(properties(), (command, work, stdin, stdout, stderr, timeout) -> { throw new AssertionError("不应执行命令"); }).enrich(source, root);
+        assertThat(result.warnings()).anyMatch(note -> note.contains("跨 package 的多版本"));
+        assertThat(result.files()).doesNotContainKey(PreviewVendorBundler.vendorKey("corp-utils"));
+    }
+
+    @Test
+    void sharesHoistedWorkspaceDependencyAcrossPackages(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("package.json"), "{\"workspaces\":[\"packages/*\"]}");
+        for (String name : List.of("a", "b")) {
+            Files.createDirectories(root.resolve("packages/" + name)); Files.writeString(root.resolve("packages/" + name + "/package.json"), "{}");
+        }
+        var config = properties(); config.setInstallDependencies(true);
+        List<List<String>> calls = new ArrayList<>();
+        var tool = bundler(config, (command, work, stdin, stdout, stderr, timeout) -> {
+            calls.add(command);
+            if (command.contains("install")) {
+                prepareRepository(work, shimName()); Files.createDirectories(work.resolve("node_modules/corp-utils"));
+            } else writeBundle(command, "export default 42");
+            return 0;
+        });
+        var source = new CatalogDtos.ComponentPreview("packages/a/src/Widget.vue", Map.of("packages/a/src/Widget.vue", "import a from 'corp-utils'", "packages/b/src/util.js", "import a from 'corp-utils'"), "", List.of());
+        var result = tool.enrich(source, root);
+        assertThat(result.files()).containsKey(PreviewVendorBundler.vendorKey("corp-utils"));
+        assertThat(result.warnings()).isEmpty(); assertThat(calls).hasSize(2);
+    }
+
+    @Test
+    void bundlesRealNestedPackageDependencyWithControlledEsbuild(@TempDir Path root) throws IOException {
+        Path executable = Path.of("..", "component-hub-web").toAbsolutePath().normalize().resolve(shimName());
+        assumeTrue(Files.isRegularFile(executable), "需要受控 esbuild");
+        Path frontend = root.resolve("frontend");
+        Path dependency = frontend.resolve("node_modules/corp-utils"); Files.createDirectories(dependency);
+        Files.writeString(frontend.resolve("package.json"), "{}");
+        Files.writeString(dependency.resolve("package.json"), "{\"name\":\"corp-utils\",\"version\":\"1.0.0\",\"type\":\"module\",\"main\":\"index.js\"}");
+        Files.writeString(dependency.resolve("index.js"), "export const greeting = 'real-nested-preview'");
+        var properties = properties(); properties.setExecutable(executable.toString());
+        var source = new CatalogDtos.ComponentPreview("frontend/src/Widget.vue", Map.of("frontend/src/Widget.vue", "import { greeting } from 'corp-utils'"), "", List.of());
+        var result = bundler(properties, new ProcessPreviewCommandRunner(properties)).enrich(source, root);
+        assertThat(result.files().get(PreviewVendorBundler.vendorKey("corp-utils"))).contains("real-nested-preview");
         assertThat(result.warnings()).isEmpty();
     }
 }

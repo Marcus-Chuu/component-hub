@@ -65,6 +65,37 @@ public class PreviewBundleProperties {
      */
     private String installCommand = "";
 
+    /** 内网源与包管理器选择解耦；不在这里配置认证信息。 */
+    private String registry = "";
+    private String npmUserconfig = "";
+    private String cacheDirectory = "";
+    private String logDirectory = "logs/preview-build";
+    /** 默认严格遵守锁文件；关闭后允许在可丢弃工作区重新解析依赖。 */
+    private boolean strictLockfile = true;
+    /** Controlled style toolchain; empty means resolve compiler dependencies from the owning repository package. */
+    private String styleToolDirectory = "";
+    private String nodeExecutable = "node";
+    /** Literal SCSS/Sass/Less prefixes, not executable repository build configuration. */
+    private java.util.Map<String, String> styleAdditionalData = new java.util.LinkedHashMap<>();
+
+    public String getStyleToolDirectory() { return styleToolDirectory; }
+    public void setStyleToolDirectory(String value) { styleToolDirectory = value == null ? "" : value.trim(); }
+    public String getNodeExecutable() { return nodeExecutable; }
+    public void setNodeExecutable(String value) { nodeExecutable = value == null || value.isBlank() ? "node" : value.trim(); }
+    public java.util.Map<String, String> getStyleAdditionalData() { return styleAdditionalData; }
+    public void setStyleAdditionalData(java.util.Map<String, String> value) { styleAdditionalData = value == null ? java.util.Map.of() : java.util.Map.copyOf(value); }
+
+    public String getRegistry() { return registry; }
+    public void setRegistry(String value) { registry = value == null ? "" : value.trim(); }
+    public String getNpmUserconfig() { return npmUserconfig; }
+    public void setNpmUserconfig(String value) { npmUserconfig = value == null ? "" : value.trim(); }
+    public String getCacheDirectory() { return cacheDirectory; }
+    public void setCacheDirectory(String value) { cacheDirectory = value == null ? "" : value.trim(); }
+    public String getLogDirectory() { return logDirectory; }
+    public void setLogDirectory(String value) { logDirectory = value == null || value.isBlank() ? "logs/preview-build" : value.trim(); }
+    public boolean isStrictLockfile() { return strictLockfile; }
+    public void setStrictLockfile(boolean value) { strictLockfile = value; }
+
     /**
      * 依赖安装超时
      */

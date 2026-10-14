@@ -41,13 +41,26 @@ class DeepSeekModelGatewayTest {
 
     @Test
     void v4OptionsUseTheExactModelIdAndDisableThinkingForToolCompatibility() {
-        for (String model : List.of("deepseek-flash", "deepseek-v4-pro")) {
+        for (String model : List.of("deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash")) {
             var options = DeepSeekModelGateway.chatOptions(model);
             assertThat(options.getModel()).isEqualTo(model);
             assertThat(options.getTemperature()).isEqualTo(0.2);
             assertThat(options.getExtraBody()).containsEntry("thinking", java.util.Map.of("type", "disabled"));
         }
         assertThat(DeepSeekModelGateway.chatOptions("enterprise-model").getExtraBody()).isNullOrEmpty();
+        assertThat(DeepSeekModelGateway.chatOptions("Qwen3.6-27B-ascend").getExtraBody()).isNullOrEmpty();
+    }
+
+    @Test
+    void companyModelIdsAreNotRenamedAndQwenIsTheProductionDefault() {
+        var properties = new AiModelProperties();
+        properties.setModels(List.of(option("Qwen3.6-27B-ascend", "Qwen3.6-27B-ascend", true),
+                option("deepseek-v4-flash", "deepseek-v4-flash", true)));
+        var gateway = new DeepSeekModelGateway(properties, new DefaultResourceLoader(), new RepoFileReader(),
+                "https://model.example", "", "deepseek-flash", "placeholder");
+        assertThat(gateway.models()).containsExactly(new ModelGateway.ModelOption("Qwen3.6-27B-ascend", "Qwen3.6-27B-ascend"),
+                new ModelGateway.ModelOption("deepseek-v4-flash", "deepseek-v4-flash"));
+        assertThat(gateway.defaultModelName()).isEqualTo("Qwen3.6-27B-ascend");
     }
 
     @Test

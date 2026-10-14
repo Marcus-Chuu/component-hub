@@ -35,11 +35,12 @@ public class PreviewVendorBundler {
      * 预览包内存放依赖打包产物的目录前缀
      */
     static final String VENDOR_DIRECTORY = "__preview_vendor__";
+    private static final String RELAXED_WARNING = "预览采用非冻结依赖解析，实际安装版本可能与仓库锁文件不同；未改写源仓库清单或锁文件。";
 
     /**
      * 沙箱已预置的运行时依赖，不参与打包
      */
-    private static final Set<String> SANDBOX_MODULES = Set.of("vue", "element-plus");
+    private static final Set<String> SANDBOX_MODULES = Set.of("vue", "element-plus", "element-ui");
 
     /**
      * 样式预处理器模块名，沙箱按空模块处理，不参与打包
@@ -107,18 +108,23 @@ public class PreviewVendorBundler {
      */
     public CatalogDtos.ComponentPreview enrich(CatalogDtos.ComponentPreview preview, Path workTree,
                                                Map<String, String> aliases) {
+        // Cache success AND failure for this one parse only. A failed workspace install must
+        // not run again for styles and every JS dependency; a new parse can still retry.
+        Map<Path, List<String>> installations = new LinkedHashMap<>();
+        preview = PreviewRuntimeDetector.enrich(preview, workTree);
+        preview = new PreviewStyleCompiler(properties, runner, dependencyInstaller).enrich(preview, workTree, aliases, installations);
+        if (!properties.isStrictLockfile() && installations.values().stream().anyMatch(List::isEmpty)) {
+            preview = withWarnings(preview, List.of(RELAXED_WARNING));
+        }
+        // Style-only components may have installed Vue while there are no vendor JS imports.
+        preview = PreviewRuntimeDetector.enrich(preview, workTree);
         if (preview == null || workTree == null || !properties.isEnabled()) return preview;
         List<String> specifiers = collectSpecifiers(preview, aliases);
         if (specifiers.isEmpty()) return preview;
         if (!properties.isTrustedBuildEnvironment()) {
-            return withWarnings(preview, List.of("服务端依赖构建未启用：请先配置独立低权限构建环境，再启用 trusted-build-environment；当前依赖按空实现降级。"));
-        }
-        List<String> installNotes = dependencyInstaller.ensure(workTree);
-        if (!installNotes.isEmpty()) return withWarnings(preview, installNotes);
-        Path executable = locateExecutable(workTree);
-        if (executable == null) {
-            return withWarnings(preview, List.of("未找到预览打包器（默认使用仓库内的 esbuild），第三方依赖仍按空实现降级；"
-                    + "可通过 component-hub.preview.bundle.executable 指定打包器路径。"));
+            return withWarnings(preview, List.of("服务端依赖构建未启用：请在对应环境配置里打开 "
+                    + "component-hub.preview.bundle.trusted-build-environment（内网还需保证组件仓库能访问 npm 源，"
+                    + "私有源可用 install-command 指定 --registry）；当前依赖按空实现降级。"));
         }
         LinkedHashMap<String, String> files = new LinkedHashMap<>(preview.files());
         List<String> warnings = new ArrayList<>(preview.warnings());
@@ -133,7 +139,20 @@ public class PreviewVendorBundler {
             }
             try {
                 attempted++;
-                Optional<String> bundle = bundle(executable, workTree, specifier);
+                var context = dependencyContext(preview, workTree, specifier);
+                List<String> installNotes = installations.computeIfAbsent(context.installDirectory(), dependencyInstaller::ensure);
+                if (!installNotes.isEmpty()) {
+                    for (String note : installNotes) if (!warnings.contains(note)) warnings.add(note);
+                    continue;
+                }
+                verifySharedResolution(preview, workTree, specifier, context);
+                Path executable = locateExecutable(context.packageDirectory(), context.installDirectory());
+                if (executable == null) {
+                    warnings.add("未找到预览打包器：" + context.packageDirectory()
+                            + "；请通过 executable 指定受控 esbuild 路径（安装禁用生命周期脚本）。");
+                    continue;
+                }
+                Optional<String> bundle = bundle(executable, context.packageDirectory(), specifier);
                 if (bundle.isEmpty()) {
                     warnings.add(specifier + "（打包失败，预览中按空实现降级）");
                     continue;
@@ -162,7 +181,11 @@ public class PreviewVendorBundler {
             warnings.add("预览最多打包 " + properties.getMaxSpecifiers() + " 个第三方依赖，以下依赖仍按空实现降级："
                     + String.join("、", overflow));
         }
-        if (bundled == 0) return withWarnings(preview, warnings.subList(preview.warnings().size(), warnings.size()));
+        if (!properties.isStrictLockfile() && installations.values().stream().anyMatch(List::isEmpty) && !warnings.contains(RELAXED_WARNING)) {
+            warnings.add(RELAXED_WARNING);
+        }
+        if (bundled == 0) return PreviewRuntimeDetector.enrich(
+                withWarnings(preview, warnings.subList(preview.warnings().size(), warnings.size())), workTree);
         // 打包成功后要重写组装器写下的“未预置”提示，否则提示会与真实情况矛盾
         warnings.removeIf(item -> item.startsWith(PreviewAssembler.SANDBOX_WARNING_PREFIX));
         List<String> stillMissing = specifiers.stream()
@@ -175,7 +198,7 @@ public class PreviewVendorBundler {
             warnings.add(PreviewAssembler.SANDBOX_WARNING_PREFIX + String.join("、", stillMissing));
         }
         log.info("预览依赖打包完成：仓库={}，成功 {} 个，打包后预览包 {} 字节", workTree, bundled, totalBytes);
-        return new CatalogDtos.ComponentPreview(preview.entryFile(), files, preview.defaultSlot(), warnings);
+        return PreviewRuntimeDetector.enrich(new CatalogDtos.ComponentPreview(preview.entryFile(), files, preview.defaultSlot(), warnings), workTree);
     }
 
     /**
@@ -261,6 +284,8 @@ public class PreviewVendorBundler {
                 "--external:vue/*",
                 "--external:element-plus",
                 "--external:element-plus/*",
+                "--external:element-ui",
+                "--external:element-ui/*",
                 "--define:process.env.NODE_ENV=\"production\"",
                 "--sourcefile=" + RepositoryImportGraph.cleanSpecifier(specifier),
                 "--outfile=" + output.toAbsolutePath()));
@@ -287,6 +312,59 @@ public class PreviewVendorBundler {
         return null;
     }
 
+    private Path locateExecutable(Path packageDirectory, Path installDirectory) {
+        for (Path cursor = packageDirectory; cursor != null && cursor.startsWith(installDirectory); cursor = cursor.getParent()) {
+            Path executable = locateExecutable(cursor);
+            if (executable != null) return executable.toAbsolutePath();
+        }
+        return null;
+    }
+
+    private PreviewRepositoryLayout.Context dependencyContext(CatalogDtos.ComponentPreview preview, Path repository,
+                                                               String specifier) throws IOException {
+        PreviewRepositoryLayout.Context context = null;
+        for (Map.Entry<String, String> source : preview.files().entrySet()) {
+            boolean imports = RepositoryImportGraph.runtimeSpecifiers(source.getValue()).stream()
+                    .map(RepositoryImportGraph::cleanSpecifier).anyMatch(specifier::equals);
+            if (!imports) continue;
+            var owner = PreviewRepositoryLayout.resolve(repository, source.getKey());
+            if (context != null && !context.installDirectory().equals(owner.installDirectory())) {
+                // A single module key cannot safely represent different versions from two workspace packages.
+                throw new IOException(specifier + " 被多个 package 引用，当前预览不支持跨 package 的多版本合并；请拆分预览入口");
+            }
+            context = owner;
+        }
+        return context != null ? context : PreviewRepositoryLayout.resolve(repository, preview.entryFile());
+    }
+
+    private void verifySharedResolution(CatalogDtos.ComponentPreview preview, Path repository, String specifier,
+                                        PreviewRepositoryLayout.Context chosen) throws IOException {
+        Path resolved = null;
+        for (Map.Entry<String, String> source : preview.files().entrySet()) {
+            if (RepositoryImportGraph.runtimeSpecifiers(source.getValue()).stream()
+                    .map(RepositoryImportGraph::cleanSpecifier).noneMatch(specifier::equals)) continue;
+            var owner = PreviewRepositoryLayout.resolve(repository, source.getKey());
+            if (owner.packageDirectory().equals(chosen.packageDirectory())) continue;
+            if (resolved == null) resolved = resolvedPackage(chosen, specifier);
+            Path other = resolvedPackage(owner, specifier);
+            if (resolved == null || !resolved.equals(other)) {
+                throw new IOException(specifier + " 在不同 package 解析到不同依赖；当前预览不支持跨 package 的多版本合并，请拆分预览入口");
+            }
+        }
+    }
+
+    private Path resolvedPackage(PreviewRepositoryLayout.Context owner, String specifier) throws IOException {
+        for (Path cursor = owner.packageDirectory(); cursor != null && cursor.startsWith(owner.repository()); cursor = cursor.getParent()) {
+            Path dependency = cursor.resolve("node_modules").resolve(RepositoryImportGraph.packageName(specifier));
+            if (Files.isDirectory(dependency)) {
+                Path real = dependency.toRealPath();
+                if (!real.startsWith(owner.repository())) throw new IOException("依赖链接指向仓库外部：" + specifier);
+                return real;
+            }
+        }
+        return null;
+    }
+
     /**
      * description : 执行单个依赖的打包
      *
@@ -299,21 +377,35 @@ public class PreviewVendorBundler {
      */
     private Optional<String> bundle(Path executable, Path workTree, String specifier) throws IOException, InterruptedException {
         Path workspace = Files.createTempDirectory("component-hub-preview-");
+        boolean archived = false;
+        List<String> command = List.of();
+        String status = "启动失败";
         try {
             Path stdin = workspace.resolve("entry.js");
             Path stdout = workspace.resolve("build.log");
             Path stderr = workspace.resolve("build.err");
             Path output = workspace.resolve("bundle.mjs");
             Files.writeString(stdin, bundleSource(specifier), StandardCharsets.UTF_8);
-            List<String> command = bundleCommand(executable.toString(), output, specifier, properties.getExtraArgs());
+            command = bundleCommand(executable.toString(), output, specifier, properties.getExtraArgs());
             int exitCode = runner.run(command, workTree, stdin, stdout, stderr, properties.getTimeout());
+            status = "exit=" + exitCode;
+            Path diagnostic = PreviewBuildDiagnostics.persist(properties, workTree, "bundle-" + Integer.toHexString(specifier.hashCode()),
+                    command, status, PreviewBuildDiagnostics.read(stdout), PreviewBuildDiagnostics.read(stderr));
+            archived = true;
             if (exitCode != 0 || !Files.isRegularFile(output)) {
-                log.warn("预览依赖打包未成功：specifier={}，退出码={}，错误={}", specifier, exitCode, readQuietly(stderr));
-                return Optional.empty();
+                throw new IOException("预览依赖打包失败：" + PreviewBuildDiagnostics.summary(PreviewBuildDiagnostics.read(stderr))
+                        + "；构建日志：" + diagnostic);
             }
             return Optional.of(Files.readString(output, StandardCharsets.UTF_8));
         } finally {
-            deleteQuietly(workspace);
+            if (!archived) {
+                try {
+                    PreviewBuildDiagnostics.persist(properties, workTree, "bundle-" + Integer.toHexString(specifier.hashCode()), command,
+                            status + "（命令异常或中断）", PreviewBuildDiagnostics.read(workspace.resolve("build.log")), PreviewBuildDiagnostics.read(workspace.resolve("build.err")));
+                    archived = true;
+                } catch (IOException exception) { log.warn("打包日志归档失败，保留临时诊断目录：{}", workspace); }
+            }
+            if (archived) deleteQuietly(workspace);
         }
     }
 
