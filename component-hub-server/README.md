@@ -1,5 +1,8 @@
 # Component Hub Server
 
+项目总览、需求、设计、预览实现和测试说明集中在 [docs 文档目录](docs/index.md)。正式部署资料位于 [deploy/production](deploy/production/README.md)，测试资料统一保存到工程根目录的 `test-data/`。
+
+
 Component Hub Server 是“企业组件资产中心”的后端服务，提供登录认证、公开组件文档、组件录入与发布、分类管理、系统仓库配置、文件管理、浏览统计和 AI 组件解析等能力。
 
 工程采用**单 Maven 模块 + 业务 package 分区**的结构。部署时只生成一个 Spring Boot JAR，避免当前业务规模下多模块带来的依赖管理和启动复杂度，同时通过清晰的 package 边界保持代码可维护性。
@@ -85,8 +88,9 @@ D:\Oracle\product\26ai\Oracle-Local-Installation.md
 
 ```text
 component-hub-server/
-├─ db/oracle/                     Oracle 结构 DDL 与测试数据 DML 脚本（ddl/ 与 dml/）
-├─ sample-repository/             本地 Git/AI 功能验收仓库
+├─ docs/                          项目文档
+├─ deploy/production/             正式部署配置和 SQL
+├─ db/oracle/ddl/                 Oracle 结构与升级脚本
 ├─ src/main/resources/
 │  ├─ application.yml             本机开发配置
 │  └─ application-prod.yml        生产环境变量配置
@@ -173,53 +177,28 @@ flowchart LR
 | `USER` | 使用公开页面，访问 `/api/admin/**` 返回 403 |
 | 游客 | 访问公开组件、首页、文件、登录和注册接口 |
 
-本地种子账号定义在 `dml/seed-data.sql`。默认开发账号只用于本机验收，生产环境部署前必须删除、禁用或重置。
+本地种子账号定义在工程根目录的 `test-data/sql/seed-data.sql`。默认开发账号只用于本机验收，生产环境部署前必须删除、禁用或重置。
 
 ## 6. 数据库
 
 ### 6.1 初始化与升级方式
 
-当前项目**没有集成 Flyway 或 Liquibase**，数据库脚本需要按顺序手工执行。脚本不是为重复执行设计的，同一环境每个脚本只执行一次；内网重装时先执行 `ddl/rollback.sql` 清空表与序列，再执行建表和数据脚本。
+数据库结构与升级脚本保存在 `db/oracle/ddl/`。正式清理、账号刷数和核对脚本保存在 `deploy/production/`。演示账号及组件种子数据保存在工程根目录的 `test-data/sql/`，与生产交付资料分开。
 
-```text
-db/oracle/ddl/rollback.sql  回退：清空全部表与序列
-db/oracle/ddl/schema.sql    建表结构（含表和字段注释）
-db/oracle/dml/seed-data.sql 测试数据
-```
+正式环境按 [生产部署文档](deploy/production/README.md) 执行。空库先执行 `ddl/schema.sql`，再填写密码哈希并执行 `initialize-production.sql`、`verify-production.sql`，核对后提交。已有测试库切换正式环境时，使用 `reset-production-data.sql` 的全量数据清理流程。
 
-作用说明：
-
-| 脚本 | 作用 |
-| --- | --- |
-| `ddl/rollback.sql` | 回退脚本：清空全部业务表与序列，用于内网整体重装 |
-| `ddl/schema.sql` | 建表结构：基础表、组件及文档表、AI 解析、文件、图片、标签、审计等，含表和字段注释，并在末尾做序列完整性修复 |
-| `dml/seed-data.sql` | 测试数据：部门、系统、分类、示例组件及其属性/事件/示例、角色、用户、用户角色 |
-
-SQL*Plus 示例：
+本地空测试库可以执行以下示例，已有测试数据的备份清理见 [测试说明](docs/testing.md)。
 
 ```sql
--- 先使用 COMPONENT_HUB 用户连接到 FREEPDB1.localdomain，再依次执行：
 @D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl/schema.sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/dml/seed-data.sql
+@D:/Codex/ComponentHub/test-data/sql/seed-data.sql
 ```
 
-内网重装时先清空再重建：
-
-```sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl/rollback.sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl/schema.sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/dml/seed-data.sql
-```
-
-执行中文脚本前，Windows PowerShell 可设置：
-
-```powershell
-$env:NLS_LANG = "SIMPLIFIED CHINESE_CHINA.AL32UTF8"
-```
+`schema.sql` 适用于空 schema，增量升级按当前库版本选择相应脚本。`rollback.sql` 会删除表与序列，应在已备份的专门重建流程中使用。执行 UTF-8 中文脚本前，为 SQL*Plus 配置相应的客户端字符集。
 
 ### 6.2 表清单与作用
 
-当前最终结构共 26 张表。
+当前最终结构共 27 张表。
 
 #### 用户、权限与业务归属
 
@@ -389,7 +368,9 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 
 源码上下文会被发送到所配置的模型服务。企业代码不得发送给未获授权的外部模型；生产环境应把 Base URL 切换到经过审批的企业内网 OpenAI 兼容服务。
 
-动态预览不会让模型重新生成一个相似组件，而是编译 AI 读取到的真实 Vue SFC。前端通过 sandbox iframe 隔离 DOM、Cookie 和父页面脚本，只向沙箱传递 Props、Slots 和 Events 配置；首期预置 `vue`、`element-plus`，其他外部包会显示人工接入警告。源码包限制为 30 个文件、总计 1 MB，并随组件草稿事务保存。
+动态预览使用解析阶段读取的真实 Vue SFC。后端负责源码组装、按需安装依赖、预编译样式和打包第三方 JS，浏览器根据 Vue 主版本加载预置运行时，再通过 SFC loader 在 sandbox iframe 中编译、挂载组件。动态参数、插槽与事件通过消息传递。源码组装阶段限制为 30 个文件、1 MiB，保存阶段限制为包含产物和元数据在内的 40 个文件、4 MiB。
+
+完整的处理顺序、Node 与 Vue 版本选择、模型诊断边界、数据保存、缓存和日志定位见 [组件预览实现说明](docs/component-preview.md)。
 
 ### 7.5 预览第三方依赖构建
 
@@ -405,7 +386,7 @@ component-hub:
       install-dependencies: true
 ```
 
-- 默认 `trusted-build-environment=false`：组件本体仍可预览，未预置的第三方依赖按空实现降级并显示提示。
+- 默认 `trusted-build-environment=false`：只依赖预置运行时的组件可预览；缺失的运行依赖明确报告包名和加载阶段，不用空模块伪造组件。样式/资产的可选降级仍单独提示。
 - 只有服务部署在独立、低权限、可丢弃的构建容器或沙箱中时，才在实际部署配置中设置 `trusted-build-environment=true`。该开关只是运维确认，不会自行创建隔离环境；目前命令仍由后端进程启动，不是独立 Worker。
 - 生产环境用 `executable` 显式指定受控的 esbuild 绝对路径；留空时从依赖所属 package 向 workspace 根目录探测 `node_modules/.bin/esbuild`。`--ignore-scripts` 可能让仓库中的 esbuild 安装后不可用，建议在构建镜像中预置。
 - npm、pnpm、Yarn 1 使用 `--ignore-scripts`；Yarn 2+ 使用 `YARN_ENABLE_SCRIPTS=false`，不传已经移除的 CLI 参数。子进程只继承必要环境变量，超时或线程中断时强制回收进程树。Yarn 2+ 预览构建显式采用 `node-modules` linker（当前 esbuild 解析器不支持 PnP）。
@@ -430,18 +411,32 @@ component-hub:
 
 仓库适配规则：
 
-| 场景 | 行为 |
-| --- | --- |
-| npm 锁文件（含 npm-shrinkwrap.json） | `npm ci`；无锁文件使用 `npm install` |
-| pnpm | 有锁文件冻结安装；无锁文件明确使用 `--no-frozen-lockfile` |
-| Yarn 1 / Yarn 2+ | 分别使用 `--frozen-lockfile` / `--immutable`；无锁文件正常安装 |
-| packageManager / 多种锁文件 | packageManager 优先；声明与锁文件冲突或多种锁文件且未声明时明确拒绝，不猜测 |
-| frontend 子目录 / workspace | 根据源码文件定位所属 package；匹配 npm/Yarn workspaces 或 pnpm-workspace.yaml 后从 workspace 根安装，在所属 package 解析依赖 |
-| 老配置固定 `npm ci` 但仓库无 npm 锁文件 | 改为 `npm install` 并保留源等参数；固定 npm 命令与 pnpm/Yarn 仓库冲突时提示清空命令、改用 registry |
+| 场景 | 严格模式 | 非严格模式 |
+| --- | --- | --- |
+| npm 锁文件（含 npm-shrinkwrap.json） | `npm ci`；无锁文件使用 `npm install` | `npm install --package-lock=false` |
+| pnpm | 有锁文件冻结安装；无锁文件使用 `--no-frozen-lockfile` | `--no-frozen-lockfile` |
+| Yarn 1 / Yarn 2+ | 有锁文件分别使用 `--frozen-lockfile` / `--immutable`；无锁文件正常安装 | Yarn 1 使用 `--pure-lockfile`；Yarn 2+ 非冻结安装 |
+| packageManager / 多种锁文件 | packageManager 优先；声明与锁文件冲突或多锁且未声明时拒绝 | 同左 |
+| frontend 子目录 / workspace | 按源码定位所属 package，在所属 workspace 根安装并从 package 解析依赖 | 同左 |
+| 老配置固定 `npm ci` | 无锁时转换为 `npm install`；命令与仓库包管理器冲突时拒绝 | 转换为非冻结安装，保留受支持参数；建议清空命令并单独配置 registry |
 
 包管理器和 Node.js 必须在隔离构建环境预先安装，版本与仓库声明一致；不会自动下载/执行仓库指定的任意工具。同一 workspace 中多个 package 引用同一依赖且解析到同一个真实安装位置时可共享打包产物（包含 hoist、pnpm 符号链接）；实际解析位置不同、Bun、不明确的多锁文件会明确提示，不宣称所有仓库都能直接预览。
 
-`registry` 不会自动改写锁文件里的外网 `resolved` 地址；私有 scope 的源和认证、CA 证书、生成锁文件时的 `legacy-peer-deps` 等设置放在受控 `npm-userconfig` 中。Yarn 2+ 的认证和 scope 源使用其 `.yarnrc.yml`；仅设置 `npm-userconfig` 不能替代 Yarn 配置。不要关闭 TLS 校验。子进程不会继承服务的任意 token 环境变量，配置文件不要依赖未注入的变量。
+`registry` 不会直接改写源锁文件里的 `resolved` 地址；Yarn 1 会显式传递 `--registry`（不能仅依赖 npm 或 Yarn 2+ 的环境变量）。私有 scope 的源和认证、CA 证书、生成锁文件时的 `legacy-peer-deps` 等设置放在受控 `npm-userconfig` 中。Yarn 2+ 的认证和 scope 源使用其 `.yarnrc.yml`；仅设置 `npm-userconfig` 不能替代 Yarn 配置。不要关闭 TLS 校验。子进程不会继承服务的任意 token 环境变量，配置文件不要依赖未注入的变量。
+
+### 锁定压缩包地址返回 404
+
+Yarn 1 的 `--pure-lockfile` 虽然不冻结锁文件，仍会使用有效锁条目中的旧 `resolved` 下载地址。因此关闭严格模式不等于忽略旧 tarball URL。仅在 **非严格 + Yarn 1 + 显式 registry + 压缩包 HTTP 404** 时，安装器会使用同一命令/源/认证配置追加一次 `--no-lockfile` 重试，从该源的包元数据重新解析下载地址，不切换公网、不启用脚本、不改源锁文件。首次输出保存在 `install-original.log`，重试及最终输出保存在 `install.log`；源未显式配置、401/403、网络失败、Yarn 2+/npm 或严格模式不会走此路径。
+
+若重新解析后仍返回 404，说明不能仅靠应用侧重试解决。内网管理员需使用**与服务相同的 registry、账号和 scope 配置**核对包版本元数据及 tarball 是否可下载。例如截图中的 `babel-runtime@6.26.0`：
+
+```bash
+npm view babel-runtime@6.26.0 dist.tarball --registry=http://你的内网源/
+```
+
+若元数据不存在，需同步该包/版本或检查权限；若元数据存在但返回的 tarball URL 仍 404，需修复 Artifactory/Nexus 的虚拟仓库、代理缓存或压缩包内容。不要把元数据查询成功当作安装成功，也不要在应用里替换成另一个不兼容版本。修复并部署后必须重新解析并保存组件，刷新 iframe 不会补齐数据库里旧预览包的依赖。
+
+浏览器现在会对缺失运行模块、缺失关联源码和不支持的源码类型明确报错，避免默认导出代理掩盖具名导入，继而出现 `undefined.name` 等二次异常。对于已经构建成功的 CommonJS/UMD UI 包，后端会同时保留原始模块命名空间，前端按需加载并从实际导出对象补齐具名导出，保留 callable default 与显式 ESM 导出优先级；兼容 `module.exports = { Button }` 和 Babel 的“默认安装插件 + 具名组件”形式，不创建不存在的组件。旧产物丢失了命名空间时必须重新解析生成。动态预览/示例的错误携带阶段和入口文件；Vue 自身抛出的数据初始化/渲染错误保留原始消息，不会强行补造 Props、路由或业务数据。
 
 预览部署的 local / prod 和可交付模板使用 `strict-lockfile=false`，允许旧仓库锁文件过期时重新解析依赖。npm 使用 `install --package-lock=false`，Yarn 1 使用 `install --pure-lockfile`（仍复用有效锁项，但不冻结、不写回锁文件），pnpm/Yarn 2+ 使用非冻结安装。安装器备份并恢复安装根目录的清单及锁文件，包括失败/中断后的恢复，保留安装后的 node_modules；恢复失败时不写成功缓存标记并保留原始文件诊断目录。如果 Git 提交在安装期间变化则拒绝覆盖，不通过忽略 Git 脏状态来掩盖竞态。该兼容模式不保证安装版本与源仓库完全相同，预览会明确提示。
 
@@ -468,7 +463,7 @@ yarn install --frozen-lockfile --ignore-scripts
 
 `SFC style ... Cannot read properties of undefined (reading 'renderSync')` 是浏览器 SFC 编译器找不到 Sass，而不是私有 npm 源鉴权失败。`<style lang="scss">` / `lang="sass"` 会调用 Sass 的 Node API；后端装好依赖或配置 `registry` 不会把 Sass 注入浏览器。预览现在会在服务端先生成 CSS，并移除已编译 style 块的 `lang/src`，保留 `scoped/module` 供对应 Vue 编译器处理。独立导入的 SCSS/Sass/Less 文件会加 CSS 标记，避免浏览器再次预处理。
 
-建议在低权限构建环境部署受控工具链，不依赖 Vue 2 工程中的旧 `node-sass` 原生绑定。把本仓库 `config/preview-style-tools` 中的 `package.json`、锁文件和 `.npmrc` 复制到 `/opt/preview-style-tools`，在该目录执行：
+建议在低权限构建环境部署受控工具链，不依赖 Vue 2 工程中的旧 `node-sass` 原生绑定。把本仓库 `config/preview-style-tools` 中的 `package.json` 和锁文件复制到 `/opt/preview-style-tools`，按内网实际认证要求准备受控 npm 配置，在该目录执行：
 
 ```bash
 npm ci --ignore-scripts --no-audit --no-fund --registry=http://你的内网源/repository/npm-group/
@@ -856,7 +851,17 @@ Vue 2 使用独立 iframe 中的 Vue 2.7.16 和 Vue 2 SFC 编译器，兼容常�
 
 部署新的后端 JAR 和前端 dist 后，**重新解析并保存旧 Vue 2 组件**，才能生成版本元数据；只刷新浏览器不会改变数据库中旧预览包。
 
-## 15. 后续演进建议
+## 15. 按仓库选择运行环境与模型诊断
+
+`component-hub.preview.runtime` 提供任务级 Node/包管理器选择和受控模型诊断。部署模板见 `config/preview-runtimes.example.yml`，完整内网准备步骤见 `deploy/production/README.md` 的“按仓库选择 Node 并调用模型诊断”。该功能默认关闭，准备已安装的多版本 Node 和包管理器 JS CLI 后启用。
+
+运行前读取组件所属 package/workspace 的 `engines`、`packageManager`、最近的 `.nvmrc` / `.node-version`，实际探测工具版本，过滤不兼容环境。构建在独立源码快照中进行，依赖目录按仓库、源码摘要、Node/包管理器版本和平台隔离。每个工作区持有进程间文件锁，安装签名包含实际运行环境。一次成功的环境选择和依赖安装可供后续同源码、同要求的组件预览复用。
+
+安装、样式编译和依赖打包共享不可变 `PreviewRuntimeContext`。仅在版本相关错误出现时，将版本要求、可用环境和脱敏错误摘录交给已有模型网关。模型可返回 `select_runtime` 或 `stop`，服务端校验候选 ID、仓库约束、重复尝试和最多两次调整限制。详细日志为 `runtime-inventory.log`、`runtime-attempt-N.log`、`runtime-decision-N.log`，预览包内 `__preview_build__.json` 记录实际版本和结果。模型调用失败保留原构建错误。
+
+当前实现复用后端任务执行器及子进程，通过工作区和进程环境区分任务，操作系统隔离继续由专用低权限容器或部署环境提供。源码软链接和超过快照容量限制的仓库会明确报错。普通组件的浏览器 Vue 2 / Vue 3 预览链路继续使用现有运行时，本文功能处理服务端构建环境适配。
+
+## 16. 后续演进建议
 
 - 引入 Flyway 或 Liquibase，把手工 SQL 升级改为可追踪的自动迁移。
 - 为组件聚合保存、部门数据权限、发布校验和 Oracle 集成补充数据库测试。

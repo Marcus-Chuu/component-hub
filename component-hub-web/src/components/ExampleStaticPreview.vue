@@ -137,7 +137,15 @@ ${previewRuntimePrelude}
     const renderId = data.renderId;
     activeRenderId = renderId;
     let failed = false;
-    const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
+    let phase = '环境初始化';
+    let activeFile = data.exampleFile;
+    const notes = [];
+    const reportError = (error, vm, info) => {
+      failed = true;
+      send('notes', { renderId, notes });
+      send('error', { renderId, message: runtime.errorMessage(error, vm && vm.$options && vm.$options.__file || activeFile, phase, info) });
+      if (!app) root().textContent = '示例未能启动，请查看错误提示';
+    };
     try {
       if (data.vueMajor === 0) throw new Error('无法确定 Vue 主版本，请明确仓库 vue 依赖并重新解析');
       const { Vue, loader } = runtime;
@@ -145,9 +153,10 @@ ${previewRuntimePrelude}
       const files = Object.assign({}, data.componentFiles || {});
       files[data.exampleFile] = data.exampleSource;
       document.querySelectorAll('style[data-preview-style]').forEach(node => node.remove());
-      const notes = [];
+      phase = '依赖加载与示例编译';
       const options = {
         moduleCache: { ...runtime.moduleCache },
+        handleModule: runtime.handleModule,
         getFile: url => previewResolveModule(files, url, notes),
         addStyle: textContent => { const node = document.createElement('style'); node.textContent = textContent; node.setAttribute('data-preview-style', 'sfc'); document.head.appendChild(node); },
         log: (type, ...args) => { if (type === 'error') reportError(args.map(String).join(' ')); },
@@ -156,12 +165,14 @@ ${previewRuntimePrelude}
       let componentError = '';
       if (data.componentEntry) {
         try {
+          activeFile = data.componentEntry;
           componentModule = await loader.loadModule(data.componentEntry, options);
         } catch (error) {
           componentModule = null;
           componentError = error && error.message ? error.message : String(error);
         }
       }
+      activeFile = data.exampleFile;
       const exampleModule = await loader.loadModule(data.exampleFile, options);
       if (app) { runtime.destroy(app); app = null; }
       const mountPoint = root();
@@ -172,8 +183,11 @@ ${previewRuntimePrelude}
         const names = [data.componentCode, previewPascalCase(data.componentCode), data.entryName, previewPascalCase(data.entryName), 'HubComponent'];
         names.forEach(name => { if (name) components[name] = component; });
       }
+      phase = '示例初始化';
+      runtime.configure(null, reportError);
       app = runtime.create(runtime.component(exampleModule), components);
       runtime.configure(app, reportError);
+      phase = '示例挂载';
       runtime.mount(app, mountPoint);
       // 组件本体加载失败时必须说出真正的原因，否则维护者只会看到“没有可用的预览源码包”
       const referenced = previewPlainText(data.componentCode)

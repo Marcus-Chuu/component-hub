@@ -17,23 +17,6 @@ const PREVIEW_ASSET_EXTENSIONS = [
 /** 沙箱已预置的运行时模块（由 moduleCache 提供） */
 const PREVIEW_VENDOR_MODULES = ['vue', 'element-plus', 'element-ui']
 
-/** 沙箱无法解析的企业外部依赖：返回可调用的空实现，避免整个预览挂掉 */
-const PREVIEW_STUB_SOURCE = [
-  'const __previewMissingText = "预览未预置该依赖";',
-  'const __previewStub = new Proxy(function () {}, {',
-  '  get: (target, key) => {',
-  '    if (key === "__esModule") return true;',
-  '    if (key === "toString" || key === Symbol.toPrimitive) return () => __previewMissingText;',
-  '    if (key === "valueOf") return () => 0;',
-  '    if (typeof key === "symbol" || key === "then" || key === "constructor") return undefined;',
-  '    return __previewStub;',
-  '  },',
-  '  apply: () => __previewStub,',
-  '  construct: () => ({}),',
-  '});',
-  'export default __previewStub;',
-].join('\n')
-
 /** 去掉查询串、哈希、反斜杠与前导 ./ */
 const previewNormalizeRequest = (value: string) => String(value || '')
   .replace(/\\/g, '/')
@@ -389,8 +372,7 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
     if (previewIsAssetRequest(key)) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
     if (key.toLowerCase().endsWith('.json')) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default ' + (source.trim() || 'null') + ';')
     if (previewIsUnsupportedModule(key)) {
-      previewNote(notes, key + '（沙箱不支持编译该文件类型，相关逻辑不会生效）')
-      return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
+      throw new Error('当前预览不支持编译关联文件类型：' + key + '；请提供编译后的 JS/ESM 文件，不能用空模块替代运行代码')
     }
     if (previewIsCodeFile(key)) {
       const code = previewInlineTypeImports(source, key, files)
@@ -407,7 +389,9 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   }
   // 服务端已把企业依赖打包进预览包，直接取用
   const vendor = previewFindVendorFile(files, clean)
-  if (vendor) return previewModule('.mjs', String(files[vendor]))
+  // Load the artifact under its own path, then normalize its actual exports. esbuild
+  // cannot statically re-export all keys from a dynamic CommonJS module.exports object.
+  if (vendor) return previewModule('.preview-vendor', vendor)
   // Element UI's babel-plugin-component imports lib/button and theme-chalk/button.css.
   // The matching Vue 2 runtime already loads the whole plugin and its CSS from the same origin.
   if (/^element-ui\/.*\.(css|scss)$/.test(clean)) return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
@@ -418,14 +402,14 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   }
   if (/^vue\/dist\/vue[^/]*\.js$/.test(clean)) return previewModule(PREVIEW_SYNTHETIC_TYPE, "export * from 'vue'; import Vue from 'vue'; export default Vue;")
   const name = previewPackageName(clean)
-  if (PREVIEW_VENDOR_MODULES.indexOf(name) >= 0) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default {};')
+  if ((name === 'element-plus' || name === 'element-ui') && clean.endsWith('.css')) return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
+  if (PREVIEW_VENDOR_MODULES.indexOf(name) >= 0) throw new Error('预置运行时模块未加载或子模块不受支持：' + clean + '；请检查 Vue 主版本和 preview-vendor 资源是否完整')
   // 裸源码文件名是仓库内关联文件，缺失时要说清是预览包不全，而不是沙箱没预置企业依赖
   if (previewIsBareSourceRequest(clean)) {
-    previewNote(notes, clean + '（预览包中没有这个关联文件，相关逻辑不会生效；重新解析组件可尝试按 import 关系补齐）')
-    return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
+    throw new Error('预览包中没有唯一匹配的关联文件：' + clean + '；请使用明确的相对路径并重新解析组件')
   }
-  previewNote(notes, name + '（预览沙箱未预置该依赖，相关逻辑不会生效；重新解析组件可尝试服务端打包）')
-  return previewModule(PREVIEW_SYNTHETIC_TYPE, PREVIEW_STUB_SOURCE)
+  previewNote(notes, name + '（运行依赖未安装或未打包，不能使用空实现替代真实模块）')
+  throw new Error('无法加载运行依赖：' + clean + '。预览包中没有该依赖的构建产物，请检查服务端安装/打包日志；若安装出现 404，请先修复依赖下载地址后重新解析并保存组件。')
 }
 
 /** 组件编码转帕斯卡命名 */

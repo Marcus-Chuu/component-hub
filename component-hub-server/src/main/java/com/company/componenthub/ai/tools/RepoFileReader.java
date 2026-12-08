@@ -64,7 +64,7 @@ public class RepoFileReader {
     /**
      * 扫描时排除的目录段
      */
-    private static final Set<String> BLOCKED_SEGMENTS = Set.of("node_modules", ".git", ".svn", ".hg", "dist", "target");
+    private static final Set<String> BLOCKED_SEGMENTS = Set.of("node_modules", ".git", ".svn", ".hg", ".component-hub-preview", "dist", "target");
 
     /**
      * description : 将当前任务仓库绑定到虚拟线程上下文
@@ -81,6 +81,8 @@ public class RepoFileReader {
     public static void unbind() {
         WORKTREE.remove();
     }
+
+    public static Path boundRepository() { return WORKTREE.get(); }
 
     /**
      * description : 供模型列出仓库相对目录

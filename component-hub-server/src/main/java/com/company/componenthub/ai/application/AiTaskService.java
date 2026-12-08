@@ -261,6 +261,7 @@ public class AiTaskService {
     public AiDtos.TaskCreated createFileTask(Long systemId, String componentType, String requestedModel,
                                               String guidance, MultipartFile file) {
         CurrentUser.UserIdentity user = currentUser.required();
+        repositoryService.assertEnabledSystemScope(systemId);
         String modelName = resolveModel(requestedModel);
         FileObjectService.FileItem stored = fileService.uploadAiSource(file);
         Long taskId = insertTask("FILE", systemId, componentType, file.getOriginalFilename(), null, guidance,
@@ -528,11 +529,20 @@ public class AiTaskService {
      */
     static String generateWithDeadline(ModelGateway gateway, String systemPrompt, String context, String guidance,
                                        String modelName, long deadlineNanos) throws Exception {
+        Path repository = RepoFileReader.boundRepository();
+        return callBeforeDeadline(() -> {
+            if (repository != null) RepoFileReader.bind(repository);
+            try {
+                return systemPrompt == null ? gateway.generate(context, guidance, modelName)
+                        : gateway.generateWithSystem(systemPrompt, context, guidance, modelName);
+            } finally { RepoFileReader.unbind(); }
+        }, deadlineNanos);
+    }
+
+    static String callBeforeDeadline(java.util.concurrent.Callable<String> call, long deadlineNanos) throws Exception {
         long remainingNanos = deadlineNanos - System.nanoTime();
         if (remainingNanos <= 0) throw new TimeoutException("AI 解析总超时");
-        FutureTask<String> future = new FutureTask<>(() -> systemPrompt == null
-                ? gateway.generate(context, guidance, modelName)
-                : gateway.generateWithSystem(systemPrompt, context, guidance, modelName));
+        FutureTask<String> future = new FutureTask<>(call);
         Thread worker = Thread.ofVirtual().name("ai-model-call").start(future);
         try {
             return future.get(remainingNanos, TimeUnit.NANOSECONDS);

@@ -267,8 +267,8 @@
     </insert>
 
     <select id="countEnabledSystem" resultType="int">
-        select count(*) from biz_system
-         where id = #{systemId} and dept_id = #{departmentId} and status = 'ENABLED' and deleted = 0
+        select count(*) from biz_system s join sys_department d on d.id = s.dept_id and d.status = 'ENABLED' and d.deleted = 0
+         where s.id = #{systemId} and s.dept_id = #{departmentId} and s.status = 'ENABLED' and s.deleted = 0
     </select>
 
     <select id="countEnabledCategory" resultType="int">

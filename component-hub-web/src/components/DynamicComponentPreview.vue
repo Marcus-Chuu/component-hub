@@ -11,7 +11,7 @@ import {
 } from '@tabler/icons-vue'
 import type { ComponentPreview } from '../api/catalog'
 import { previewResolverPrelude } from './previewModuleResolver'
-import { previewVueMajor, previewRuntimeAssets, previewRuntimePrelude } from './previewRuntime'
+import { previewVueMajor, previewDemoEntry, previewRuntimeAssets, previewRuntimePrelude } from './previewRuntime'
 
 interface PreviewAttribute { id?: number; name: string; description: string; dataType: string; defaultValue: string; optionalValues: string }
 interface PreviewEvent { id?: number; name: string }
@@ -28,6 +28,8 @@ const props = defineProps<{
 const iframe = ref<HTMLIFrameElement>()
 const frameReady = ref(false)
 const vueMajor = computed(() => previewVueMajor(props.preview))
+const demoEntry = computed(() => previewDemoEntry(props.preview))
+const demoSource = computed(() => demoEntry.value ? props.preview.files[demoEntry.value] : '')
 const loading = ref(true)
 const runtimeError = ref('')
 const runtimeProps = ref<Record<string, unknown>>({})
@@ -44,6 +46,10 @@ const frameHeight = ref(380)
 const sourceVersion = ref(0)
 const sourceKey = computed(() => `${props.componentCode}:${props.preview.entryFile}:${sourceVersion.value}`)
 let renderSeq = 0
+let initialProps: Record<string, unknown> = {}
+let initialSlots: Record<string, string> = {}
+const editedProps = new Set<string>()
+const editedSlots = new Set<string>()
 
 function optionsFor(attribute: PreviewAttribute) {
   const raw = attribute.optionalValues?.trim()
@@ -97,12 +103,16 @@ function resetControls() {
     nextProps[attribute.name] = value
     if (controlKind(attribute) === 'json') nextJson[attribute.name] = JSON.stringify(value, null, 2)
   }
+  initialProps = serializable(nextProps)
+  editedProps.clear()
+  editedSlots.clear()
   runtimeProps.value = nextProps
   jsonValues.value = nextJson
   slotValues.value = Object.fromEntries(props.slots.map((slot) => [slot.name, slot.fallbackContent || (slot.name === 'default' ? props.preview.defaultSlot || '预览内容' : '')]))
   const entrySource = props.preview.files[props.preview.entryFile] ?? ''
   const hasDefaultSlot = [...entrySource.matchAll(/<slot\b([^>]*)>/g)].some((match) => !/\bname\s*=/.test(match[1] ?? ''))
   if (hasDefaultSlot && !('default' in slotValues.value)) slotValues.value.default = props.preview.defaultSlot || '预览内容'
+  initialSlots = { ...slotValues.value }
   eventLogs.value = []
 }
 
@@ -135,6 +145,9 @@ function postRender(forceReload = false) {
     forceReload,
     preview: needsSource ? serializable(props.preview) : undefined,
     componentProps: serializable(runtimeProps.value),
+    demoEntry: demoEntry.value,
+    demoProps: serializable(Object.fromEntries(Object.entries(runtimeProps.value).filter(([name]) => editedProps.has(name)))),
+    demoSlots: Object.fromEntries(Object.entries(slotValues.value).filter(([name]) => editedSlots.has(name))),
     slots: serializable(slotValues.value),
     events: props.events.map((event) => event.name),
     vueMajor: vueMajor.value,
@@ -234,7 +247,9 @@ ${previewRuntimePrelude}
   window.addEventListener('resize', () => { clearTimeout(heightTimer); heightTimer = setTimeout(reportHeight, 60); });
   let app;
   let component;
+  let sourceComponent;
   let loadedKey = '';
+  let loadedEntry = '';
   let styleNodes = [];
   let notes = [];
   let state;
@@ -246,7 +261,13 @@ ${previewRuntimePrelude}
     const renderId = data.renderId;
     activeRenderId = renderId;
     let failed = false;
-    const reportError = error => { failed = true; send('error', { renderId, message: error && error.message ? error.message : String(error) }); };
+    let phase = '环境初始化';
+    const reportError = (error, vm, info) => {
+      failed = true;
+      send('scope', { renderId, notes });
+      send('error', { renderId, message: runtime.errorMessage(error, vm && vm.$options && vm.$options.__file || loadedEntry, phase, info) });
+      if (!app) document.getElementById('preview-root').textContent = '预览未能启动，请查看错误提示';
+    };
     try {
       if (data.vueMajor === 0) throw new Error('无法确定 Vue 主版本，请明确仓库 vue 依赖并重新解析');
       const { Vue, loader, vue2 } = runtime;
@@ -255,25 +276,30 @@ ${previewRuntimePrelude}
       if (recompile) {
         if (app) { runtime.destroy(app); app = null; }
         if (!data.preview) throw new Error('预览源码尚未就绪，请重新载入');
+        loadedEntry = data.demoEntry || data.preview.entryFile;
+        phase = '依赖加载与组件编译';
         styleNodes.forEach(node => node.remove()); styleNodes = [];
         document.querySelectorAll('style[data-preview-style]').forEach(node => node.remove());
         notes = [];
         const files = data.preview.files || {};
         const options = {
           moduleCache: { ...runtime.moduleCache },
+          handleModule: runtime.handleModule,
           getFile: url => previewResolveModule(files, url, notes),
           addStyle(textContent) {
             const node = document.createElement('style'); node.textContent = textContent; document.head.appendChild(node); styleNodes.push(node);
           },
           log(type, ...args) { if (type === 'error') reportError(args.map(String).join(' ')); },
         };
-        component = runtime.component(await loader.loadModule(data.preview.entryFile, options));
+        sourceComponent = runtime.component(await loader.loadModule(data.preview.entryFile, options));
+        component = data.demoEntry ? runtime.component(await loader.loadModule(data.demoEntry, options)) : sourceComponent;
         loadedKey = data.sourceKey;
       }
       send('scope', { renderId, notes: notes });
+      phase = '组件初始化';
       const componentProps = { ...(data.componentProps || {}) };
       const listeners = {};
-      const definition = typeof component === 'function' ? component.options : component;
+      const definition = typeof sourceComponent === 'function' ? sourceComponent.options || {} : sourceComponent;
       const model = vue2 ? { prop: 'value', event: 'input', ...(definition.model || {}) } : null;
       const eventNames = new Set(data.events || []);
       if (model) eventNames.add(model.event);
@@ -295,20 +321,26 @@ ${previewRuntimePrelude}
         if (!vue2) componentProps[handlerName(name)] = listeners[name];
       }
       const slotFunctions = Object.fromEntries(Object.entries(data.slots || {}).filter(([, value]) => value !== '').map(([name, value]) => [name, () => String(value)]));
+      const demoProps = { previewProps: data.demoProps || {}, previewListeners: listeners, previewSlots: data.demoSlots || {} };
       if (!app) {
-        state = vue2 ? Vue.observable({ componentProps, slotFunctions, listeners }) : Vue.shallowReactive({ componentProps, slotFunctions });
+        state = vue2 ? Vue.observable({ componentProps, slotFunctions, listeners, demoProps }) : Vue.shallowReactive({ componentProps, slotFunctions, listeners, demoProps });
         const mountPoint = document.getElementById('preview-root'); mountPoint.innerHTML = '';
+        runtime.configure(null, reportError);
         app = runtime.create({ render: function(h) {
+          if (data.demoEntry) return vue2 ? h(component, { props: state.demoProps }) : Vue.h(component, state.demoProps);
           return vue2 ? h(component, { props: state.componentProps, on: state.listeners, scopedSlots: state.slotFunctions })
             : Vue.h(component, state.componentProps, state.slotFunctions);
         } });
         runtime.configure(app, reportError);
+        phase = '组件挂载';
         runtime.mount(app, mountPoint);
       } else {
+        phase = '组件更新';
         runtime.configure(app, reportError);
         state.componentProps = componentProps;
         state.slotFunctions = slotFunctions;
         state.listeners = listeners;
+        state.demoProps = demoProps;
       }
       await Vue.nextTick();
       if (!failed) send('rendered', { renderId });
@@ -335,8 +367,16 @@ watch(() => [props.componentCode, props.preview], () => {
   nextTick(() => postRender(true))
 }, { deep: true })
 watch(() => [props.componentCode, props.attributes, props.slots], resetControls, { deep: true })
-watch(runtimeProps, () => postRender(), { deep: true })
-watch(slotValues, () => postRender(), { deep: true })
+watch(runtimeProps, () => {
+  for (const [name, value] of Object.entries(runtimeProps.value)) {
+    if (JSON.stringify(value) !== JSON.stringify(initialProps[name])) editedProps.add(name)
+  }
+  postRender()
+}, { deep: true })
+watch(slotValues, () => {
+  for (const [name, value] of Object.entries(slotValues.value)) if (value !== initialSlots[name]) editedSlots.add(name)
+  postRender()
+}, { deep: true })
 onBeforeMount(() => window.addEventListener('message', handleFrameMessage))
 onMounted(() => resetControls())
 onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
@@ -351,6 +391,7 @@ onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
 
     <div v-if="preview.warnings.length" class="preview-warning"><b>预览范围提示</b><span>{{ preview.warnings.join('；') }}</span></div>
     <div v-if="runtimeNotes.length" class="preview-warning"><b>运行期降级</b><span>{{ runtimeNotes.join('；') }}</span></div>
+    <div v-if="demoEntry" class="preview-warning"><b>组件演示</b><span>示例页引用真实组件并提供演示数据；修改参数会覆盖对应值，上传等请求在示例中模拟。</span></div>
 
     <div v-if="activePanel === 'preview'" class="live-preview-workbench">
       <div class="preview-stage-column">
@@ -387,7 +428,7 @@ onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
       </aside>
     </div>
 
-    <div v-else class="preview-code-panel"><div><span><IconCode :size="16" />当前参数对应的使用代码</span></div><pre><code>{{ usageCode }}</code></pre></div>
+    <div v-else class="preview-code-panel"><div><span><IconCode :size="16" />{{ demoEntry ? '模型生成的组件演示 SFC' : '当前参数对应的使用代码' }}</span></div><pre><code>{{ demoSource || usageCode }}</code></pre></div>
 
     <section class="preview-events">
       <header><div><b>事件日志</b><span>操作预览组件后可在这里核对 Events 参数</span></div><button :disabled="!eventLogs.length" @click="eventLogs = []"><IconTrash :size="15" />清空</button></header>

@@ -99,7 +99,17 @@ public class RepositoryService {
             throw new BusinessException("REPOSITORY_404", "该系统尚未配置仓库");
         }
         assertScope(user, item.departmentId());
+        if (repositoryMapper.findSystemDepartment(systemId) == null) {
+            throw new BusinessException("REPOSITORY_DISABLED", "所属系统或部门已停用，请先检查基础选项配置");
+        }
         return item;
+    }
+
+    /** Validate a selected system even when parsing a single uploaded file without a repository. */
+    @Transactional(readOnly = true)
+    public void assertEnabledSystemScope(Long systemId) {
+        if (systemId == null) return;
+        assertScope(currentUser.required(), systemDepartment(systemId));
     }
 
     /**

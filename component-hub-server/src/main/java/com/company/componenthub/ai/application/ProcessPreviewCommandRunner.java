@@ -46,12 +46,19 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
     @Override
     public int run(List<String> command, Path workDirectory, Path stdinFile, Path stdoutFile, Path stderrFile,
                    Duration timeout) throws IOException, InterruptedException {
+        return run(command, workDirectory, stdinFile, stdoutFile, stderrFile, timeout, null);
+    }
+
+    @Override
+    public int run(List<String> command, Path workDirectory, Path stdinFile, Path stdoutFile, Path stderrFile,
+                   Duration timeout, PreviewRuntimeContext runtime) throws IOException, InterruptedException {
         if (!properties.isTrustedBuildEnvironment()) {
             throw new IOException("未配置受信任的隔离构建环境");
         }
-        ProcessBuilder builder = new ProcessBuilder(command);
+        ProcessBuilder builder = new ProcessBuilder(runtime == null ? command : runtime.command(command));
         restrictEnvironment(builder.environment());
         configurePackageEnvironment(builder.environment());
+        if (runtime != null) runtime.configure(builder.environment());
         builder.directory(workDirectory.toFile());
         builder.redirectInput(ProcessBuilder.Redirect.from(stdinFile.toFile()));
         builder.redirectOutput(ProcessBuilder.Redirect.to(stdoutFile.toFile()));

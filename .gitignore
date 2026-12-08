@@ -12,6 +12,11 @@ data/repositories/
 **/.run/
 *.log
 
+# Local test data is kept outside both production application directories.
+test-data/repositories/
+test-data/runtime/
+test-data/backups/
+
 # Java
 **/target/
 
@@ -23,7 +28,12 @@ vite.config.js
 vite.config.d.ts
 
 # Local secrets
+*.[yY][mM][lL]
+*.[yY][aA][mM][lL]
 .env
 .env.*
 !.env.example
 application-local-secret.yml
+
+# Local deployment archive may contain environment-specific configuration.
+/deploy.zip

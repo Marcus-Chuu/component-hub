@@ -99,6 +99,13 @@ class PreviewVendorBundlerTest {
     }
 
     @Test
+    void preservesNamespaceAlongsideDefaultForCommonJsNamedImports() {
+        assertThat(PreviewVendorBundler.bundleSource("mand-mobile"))
+                .contains("export * from 'mand-mobile'", "export const __componentHubPreviewExports = __previewModule",
+                        "__previewModule.default !== undefined");
+    }
+
+    @Test
     void sharesFailedInstallBetweenStylesAndJsButRetriesInANewParse(@TempDir Path root) throws IOException {
         Files.writeString(root.resolve("package.json"), "{\"name\":\"legacy\",\"packageManager\":\"yarn@1.22.19\"}");
         Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1\n");

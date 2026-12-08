@@ -34,10 +34,10 @@
     </select>
 
     <select id="findSystems" resultType="com.company.componenthub.component.dto.CatalogDtos$SystemItem">
-        select id, code, name
-          from biz_system
-         where status = 'ENABLED' and deleted = 0
-         order by sort_no, id
+        select s.id, s.code, s.name
+          from biz_system s join sys_department d on d.id = s.dept_id and d.deleted = 0 and d.status = 'ENABLED'
+         where s.status = 'ENABLED' and s.deleted = 0
+         order by s.sort_no, s.id
     </select>
 
     <select id="findCategories" resultType="com.company.componenthub.component.dto.CatalogDtos$CategoryItem">

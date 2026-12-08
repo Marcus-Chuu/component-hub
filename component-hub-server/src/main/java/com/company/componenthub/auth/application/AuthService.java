@@ -85,6 +85,7 @@ public class AuthService {
                 .claim("departmentId", user.deptId())
                 .claim("departmentName", user.departmentName())
                 .claim("roles", roles)
+                .claim("userVersion", user.versionLock())
                 .build();
         String token = jwtEncoder.encode(JwtEncoderParameters.from(
                 JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
@@ -101,7 +102,7 @@ public class AuthService {
         if (!request.password().equals(request.confirmPassword())) {
             throw new BusinessException("REGISTER_PASSWORD", "两次输入的密码不一致");
         }
-        String employeeNo = request.employeeNo().trim();
+        String employeeNo = request.employeeNo().trim().toUpperCase(java.util.Locale.ROOT);
         if (mapper.countEmployee(employeeNo) > 0) {
             throw new BusinessException("REGISTER_409", "该工号已经注册");
         }
@@ -109,8 +110,11 @@ public class AuthService {
             throw new BusinessException("DEPARTMENT_404", "所属部门不存在或已停用");
         }
         Long userId = mapper.nextUserId();
-        mapper.insertUser(userId, employeeNo, request.name().trim(), passwordEncoder.encode(request.password()),
-                request.departmentId());
+        try {
+            mapper.insertUser(userId, employeeNo, request.name().trim(), passwordEncoder.encode(request.password()), request.departmentId());
+        } catch (org.springframework.dao.DuplicateKeyException exception) {
+            throw new BusinessException("REGISTER_409", "该工号已经注册");
+        }
         mapper.insertDefaultRole(userId);
     }
 
@@ -124,6 +128,7 @@ public class AuthService {
     public AuthDtos.UserProfile profile(String employeeNo) {
         AuthMapper.UserRow user = mapper.findUser(employeeNo)
                 .orElseThrow(() -> new BusinessException("AUTH_401", "登录用户不存在"));
+        if (!"ENABLED".equals(user.status())) throw new BusinessException("AUTH_401", "账号已停用，请重新登录");
         return profile(user, mapper.findRoles(user.id()));
     }
 

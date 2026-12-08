@@ -17,7 +17,7 @@ class PreviewDependencyInstallerTest {
     @Test
     void realYarn1RejectsOutdatedFrozenLockButInstallsTheDependencyInRelaxedMode(@TempDir Path root) throws IOException {
         String shim = System.getProperty("os.name", "").toLowerCase().contains("win") ? "yarn.cmd" : "yarn";
-        Path yarn = Path.of("..", ".run", "preview-test-tools", "node_modules", ".bin", shim).toAbsolutePath().normalize();
+        Path yarn = Path.of("..", "test-data", "tools", "preview-test-tools", "node_modules", ".bin", shim).toAbsolutePath().normalize();
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(yarn), "可选真实 Yarn 1.22.19 工具未安装");
         Files.writeString(root.resolve("package.json"), "{\"name\":\"legacy-lock-fixture\",\"version\":\"1.0.0\",\"packageManager\":\"yarn@1.22.19\",\"dependencies\":{\"local-fixture\":\"file:./fixture\"}}");
         Path dependency = Files.createDirectories(root.resolve("fixture"));

@@ -27,6 +27,16 @@ public interface ModelGateway {
         return generate(context, guidance, modelName);
     }
 
+    /** Runtime decisions use a client without repository-reading tools. */
+    default String generateRuntimeDecision(String systemPrompt, String context, String modelName) {
+        return generateWithSystem(systemPrompt, context, "Select a compatible supplied runtime or stop.", modelName);
+    }
+
+    /** Generate a demo from supplied source only, without repository tools. */
+    default String generatePreviewDemo(String systemPrompt, String context, String modelName) {
+        return generateWithSystem(systemPrompt, context, "Generate a Vue demo SFC referencing the real component.", modelName);
+    }
+
     /**
      * description : 查询模型配置健康状态
      *

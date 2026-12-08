@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SecurityWebMvcTest {
     @Autowired MockMvc mvc;
     @MockBean FileObjectService fileObjectService;
+    @MockBean com.company.componenthub.auth.infrastructure.AuthMapper authMapper;
 
     @Test
     void rejectsAnonymousAdminRequest() throws Exception {

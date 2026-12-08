@@ -10,6 +10,8 @@ import CategoryManagementView from '../views/admin/CategoryManagementView.vue'
 import RepositoryManagementView from '../views/admin/RepositoryManagementView.vue'
 import DraftPreviewView from '../views/admin/DraftPreviewView.vue'
 import AutoScanView from '../views/admin/AutoScanView.vue'
+import UserManagementView from '../views/admin/UserManagementView.vue'
+import OptionManagementView from '../views/admin/OptionManagementView.vue'
 import ForbiddenView from '../views/status/ForbiddenView.vue'
 import { useUserStore } from '../stores/user'
 
@@ -33,6 +35,8 @@ const router = createRouter({
             { path: 'categories', name: 'admin-categories', component: CategoryManagementView },
             { path: 'system-repositories', name: 'admin-repositories', component: RepositoryManagementView },
             { path: 'auto-scan', name: 'admin-auto-scan', component: AutoScanView },
+            { path: 'users', name: 'admin-users', component: UserManagementView, meta: { requiresAdmin: true } },
+            { path: 'options', name: 'admin-options', component: OptionManagementView, meta: { requiresAdmin: true } },
           ],
         },
       ],
@@ -46,6 +50,7 @@ router.beforeEach((to) => {
   const user = useUserStore()
   if (!user.authenticated) return { path: '/', query: { auth: 'login', redirect: to.fullPath } }
   if (!user.canManage) return '/403'
+  if (to.matched.some((record) => record.meta.requiresAdmin) && !user.isAdmin) return '/403'
   return true
 })
 

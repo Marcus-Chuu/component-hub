@@ -3,7 +3,7 @@ SET DEFINE OFF
 
 -- =====================================================================
 -- Component Hub Oracle 回退脚本（DROP）
--- 清空全部业务表与序列，用于内网重装：先执行本脚本，再依次执行 schema.sql / seed-data.sql
+-- 清空全部业务表与序列，用于内网重装：先执行本脚本，再执行 schema.sql 与 deploy/production 下的正式账号初始化、核对脚本
 -- CASCADE CONSTRAINTS 一并删除外键，PURGE 避免回收站占用同名表
 -- WHENEVER SQLERROR CONTINUE：对象不存在时忽略错误继续，保证脚本可重复执行
 -- =====================================================================

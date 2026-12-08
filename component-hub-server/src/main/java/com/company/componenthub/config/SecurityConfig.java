@@ -1,6 +1,8 @@
 package com.company.componenthub.config;
 
 import com.company.componenthub.common.dto.ApiResponse;
+import com.company.componenthub.auth.application.AccountJwtAuthenticationConverter;
+import com.company.componenthub.auth.infrastructure.AuthMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.nimbusds.jose.proc.SecurityContext;
@@ -17,8 +19,6 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -31,7 +31,7 @@ import java.nio.charset.StandardCharsets;
 @EnableMethodSecurity
 public class SecurityConfig {
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper, AuthMapper authMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -40,10 +40,12 @@ public class SecurityConfig {
                         .requestMatchers("/api/public/**", "/api/home/**", "/api/auth/login", "/api/auth/register",
                                 "/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
                         .requestMatchers("/api/auth/profile").authenticated()
+                        .requestMatchers("/api/admin/users", "/api/admin/users/**").hasRole("ADMIN")
+                        .requestMatchers("/api/admin/options", "/api/admin/options/**").hasRole("ADMIN")
                         .requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "MAINTAINER")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(new AccountJwtAuthenticationConverter(authMapper)))
                         .authenticationEntryPoint((request, response, exception) -> writeSecurityError(
                                 response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED, "AUTH_401", "请先登录")))
                 .exceptionHandling(exceptions -> exceptions.accessDeniedHandler((request, response, exception) ->
@@ -69,20 +71,6 @@ public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(SecretKey secretKey) {
         return NimbusJwtDecoder.withSecretKey(secretKey).macAlgorithm(MacAlgorithm.HS256).build();
-    }
-
-    /**
-     * description : 将 JWT roles 声明转换为 ROLE_ 权限
-     *
-     * @return JWT 权限转换器
-     */
-    private JwtAuthenticationConverter jwtAuthenticationConverter() {
-        JwtGrantedAuthoritiesConverter authorities = new JwtGrantedAuthoritiesConverter();
-        authorities.setAuthoritiesClaimName("roles");
-        authorities.setAuthorityPrefix("ROLE_");
-        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
-        converter.setJwtGrantedAuthoritiesConverter(authorities);
-        return converter;
     }
 
     private void writeSecurityError(HttpServletResponse response, ObjectMapper objectMapper, int status,

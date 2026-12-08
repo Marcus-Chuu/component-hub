@@ -49,6 +49,43 @@ function frameHarness(wrapper: ReturnType<typeof mountPreview>) {
 }
 
 describe('DynamicComponentPreview', () => {
+  it('keeps demo data until controls are edited, sends overrides without reloading source, and resets them', async () => {
+    const wrapper = mountPreview()
+    const entry = '.component-hub-preview/' + 'a'.repeat(64) + '.vue'
+    const source = '<template><p>引用真实组件的演示</p></template>'
+    await wrapper.setProps({ preview: { ...preview, files: { ...preview.files, [entry]: source,
+      '__preview_demo__.json': JSON.stringify({ entryFile: entry, componentEntry: preview.entryFile, generatedBy: 'MODEL' }),
+    } }, slots: [{ name: 'default', fallbackContent: '文档默认插槽' }] })
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    expect(harness.payload(0).demoEntry).toBe(entry)
+    expect(harness.payload(0).demoProps).toEqual({})
+    expect(harness.payload(0).demoSlots).toEqual({})
+    await wrapper.find('.preview-controls input').setValue('手动覆盖')
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1)).toMatchObject({ demoEntry: entry, demoProps: { text: '手动覆盖' } })
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1).preview).toBeUndefined()
+    await wrapper.find('.preview-slot-controls input').setValue('指定插槽')
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1).demoSlots).toEqual({ default: '指定插槽' })
+    await wrapper.find('[title="恢复默认参数"]').trigger('click')
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1).demoProps).toEqual({})
+    expect(harness.payload(harness.postMessage.mock.calls.length - 1).demoSlots).toEqual({})
+    await wrapper.findAll('.preview-tabs button')[1].trigger('click')
+    expect(wrapper.find('pre').text()).toContain(source)
+    wrapper.unmount()
+  })
+
+  it('ignores invalid or mismatched demo metadata and uses the original component', async () => {
+    const wrapper = mountPreview()
+    await wrapper.setProps({ preview: { ...preview, files: { ...preview.files,
+      '__preview_demo__.json': JSON.stringify({ entryFile: '../other.vue', componentEntry: 'different.vue', generatedBy: 'MODEL' }),
+    } } })
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    expect(harness.payload(0).demoEntry).toBeUndefined()
+    expect(harness.payload(0).preview).toMatchObject({ entryFile: preview.entryFile })
+    wrapper.unmount()
+  })
+
   it('recreates the isolated frame when switching Vue major versions', async () => {
     const wrapper = mountPreview()
     const oldFrame = wrapper.find('iframe').element

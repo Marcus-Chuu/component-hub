@@ -21,7 +21,7 @@ class PreviewPipelineAcceptanceTest {
     /**
      * 模拟仓库目录
      */
-    private static final Path REPOSITORY = Path.of("sample-repository-nimbus").toAbsolutePath().normalize();
+    private static final Path REPOSITORY = Path.of("..", "test-data", "repositories", "nimbus").toAbsolutePath().normalize();
 
     /**
      * 主验收组件入口

@@ -1,0 +1,11 @@
+{
+  "name": "component-hub-preview-style-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Controlled build-only toolchain. Never install lifecycle scripts or repository build plugins.",
+  "dependencies": {
+    "@vue/compiler-sfc": "3.5.42",
+    "sass": "1.93.2",
+    "less": "4.2.2"
+  }
+}

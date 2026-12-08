@@ -24,7 +24,8 @@
     <select id="findEnabled" resultType="com.company.componenthub.repository.dto.RepositoryDtos$RepositoryItem">
         select <include refid="repositoryColumns"/>
           from system_repository r
-          join biz_system s on s.id = r.system_id and s.deleted = 0
+          join biz_system s on s.id = r.system_id and s.deleted = 0 and s.status = 'ENABLED'
+          join sys_department d on d.id = s.dept_id and d.deleted = 0 and d.status = 'ENABLED'
          where r.deleted = 0 and r.enabled = 1
          order by s.sort_no, s.id
     </select>
@@ -75,9 +76,9 @@
     </update>
 
     <select id="findSystemDepartment" resultType="long">
-        select dept_id
-          from biz_system
-         where id = #{systemId} and status = 'ENABLED' and deleted = 0
+        select s.dept_id
+          from biz_system s join sys_department d on d.id = s.dept_id and d.deleted = 0 and d.status = 'ENABLED'
+         where s.id = #{systemId} and s.status = 'ENABLED' and s.deleted = 0
     </select>
 
     <select id="findCredentials" resultType="com.company.componenthub.repository.dto.RepositoryDtos$Credentials">

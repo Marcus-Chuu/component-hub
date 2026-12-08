@@ -35,6 +35,12 @@ const form = reactive<ComponentDraft>({
 const tagsText = computed({ get: () => form.basicInfo.tags.join('，'), set: (value: string) => { form.basicInfo.tags = value.split(/[,，]/).map((item) => item.trim()).filter(Boolean); markDirty() } })
 const completion = computed(() => { const fields = [form.basicInfo.name, form.basicInfo.code, form.basicInfo.categoryId, form.basicInfo.systemId, form.basicInfo.departmentId, form.basicInfo.versionNo, form.basicInfo.maintainerName, form.basicInfo.summary, form.basicInfo.usageGuide]; return Math.round(fields.filter(Boolean).length / fields.length * 100) })
 const availableCategories = computed(() => categories.value.filter((item) => item.componentType === form.basicInfo.componentType && item.departmentId === form.basicInfo.departmentId && item.enabled))
+const availableSystems = computed(() => systems.value.filter((item) => item.departmentId === form.basicInfo.departmentId))
+function changeDepartment() {
+  form.basicInfo.categoryId = undefined
+  if (!availableSystems.value.some(item => item.id === form.basicInfo.systemId)) form.basicInfo.systemId = undefined
+  markDirty()
+}
 
 function markDirty() { saved.value = false }
 function addProp() { form.props.push({ name: '', description: '', dataType: 'string', defaultValue: '', required: false, optionalValues: '', versionNo: '1.0.0', sortNo: form.props.length + 1 }); markDirty() }
@@ -138,8 +144,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         <label><span class="field-label">组件分类<i class="required-mark">*</i></span><el-select v-model="form.basicInfo.categoryId" placeholder="请选择分类" @change="markDirty"><el-option v-for="item in availableCategories" :key="item.id" :label="item.name" :value="item.id" /></el-select></label>
         <label class="status-field">状态<div class="radio-line"><label><input v-model="status" value="DRAFT" type="radio" />草稿</label><label><input v-model="status" value="PUBLISHED" type="radio" disabled />已发布</label></div></label>
         <label><span class="field-label">版本号<i class="required-mark">*</i></span><input v-model="form.basicInfo.versionNo" placeholder="例如：v1.0.0" /></label>
-        <label><span class="field-label">所属部门<i class="required-mark">*</i></span><el-select v-model="form.basicInfo.departmentId" :disabled="!user.profile?.roles.includes('ADMIN')" @change="form.basicInfo.categoryId = undefined; markDirty()"><el-option v-for="item in departments" :key="item.id" :label="item.name" :value="item.id" /></el-select></label>
-        <label><span class="field-label">所属系统<i class="required-mark">*</i></span><el-select v-model="form.basicInfo.systemId" placeholder="请选择系统" @change="markDirty"><el-option v-for="item in systems" :key="item.id" :label="item.name" :value="item.id" /></el-select></label>
+        <label><span class="field-label">所属部门<i class="required-mark">*</i></span><el-select v-model="form.basicInfo.departmentId" :disabled="!user.profile?.roles.includes('ADMIN')" @change="changeDepartment"><el-option v-for="item in departments" :key="item.id" :label="item.name" :value="item.id" /></el-select></label>
+        <label><span class="field-label">所属系统<i class="required-mark">*</i></span><el-select v-model="form.basicInfo.systemId" placeholder="请选择系统" @change="markDirty"><el-option v-for="item in availableSystems" :key="item.id" :label="item.name" :value="item.id" /></el-select></label>
         <label><span class="field-label">维护人<i class="required-mark">*</i></span><input v-model="form.basicInfo.maintainerName" :disabled="!user.profile?.roles.includes('ADMIN')" placeholder="请输入维护人" /></label>
         <label>关键词 / 标签<input v-model="tagsText" placeholder="操作，触发，提交" /></label>
         <label class="documentation-field">组件简介<textarea v-model="form.basicInfo.summary" rows="3" placeholder="说明组件解决的问题、适用场景和核心能力" /></label>

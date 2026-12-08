@@ -113,13 +113,13 @@ public class DeepSeekModelGateway implements ModelGateway {
                                 @Value("${spring.ai.openai.chat.options.model:deepseek-flash}") String legacyModel,
                                 @Value("${component-hub.ai.api-key-placeholder:replace-with-your-deepseek-api-key}") String placeholder) {
         this.baseUrl = baseUrl;
+        this.repoFileReader = repoFileReader;
         this.models = configuredModels(properties, legacyModel);
         List<String> keys = configuredKeys(properties, legacyApiKey, placeholder);
-        this.keyClients = keys.stream().map(key -> new KeyClient(createClient(baseUrl, key, defaultModelName()))).toList();
+        this.keyClients = keys.stream().map(key -> createClient(baseUrl, key, defaultModelName())).toList();
         this.unavailableUntil = new AtomicLongArray(keyClients.size());
         this.keyCooldownMillis = Math.max(1_000, properties.getKeyCooldown().toMillis());
         this.systemPrompt = loadSystemPrompt(resourceLoader, properties.getSystemPromptPath());
-        this.repoFileReader = repoFileReader;
         log.info("模型网关初始化：base-url={}，模型={}，API Key 数={}",
                 baseUrl, this.models.stream().map(ModelOption::code).toList(), this.keyClients.size());
     }
@@ -148,6 +148,20 @@ public class DeepSeekModelGateway implements ModelGateway {
      */
     @Override
     public String generateWithSystem(String systemPrompt, String context, String guidance, String modelName) {
+        return generate(systemPrompt, context, guidance, modelName, false);
+    }
+
+    @Override
+    public String generateRuntimeDecision(String systemPrompt, String context, String modelName) {
+        return generate(systemPrompt, context, "Select a compatible supplied runtime or stop.", modelName, true);
+    }
+
+    @Override
+    public String generatePreviewDemo(String systemPrompt, String context, String modelName) {
+        return generate(systemPrompt, context, "Generate a Vue demo SFC referencing the real component.", modelName, true);
+    }
+
+    private String generate(String systemPrompt, String context, String guidance, String modelName, boolean runtimeDecision) {
         String selectedModel = models.stream().map(ModelOption::code)
                 .filter(code -> code.equals(modelName)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("模型未配置或已停用"));
@@ -163,8 +177,11 @@ public class DeepSeekModelGateway implements ModelGateway {
             long callStart = System.nanoTime();
             try {
                 String userPrompt = "引导说明：" + (guidance == null ? "无" : guidance) + "\n\n组件上下文：\n" + context;
-                String content = keyClients.get(index).client().prompt()
-                        .options(chatOptions(selectedModel))
+                ChatClient client = runtimeDecision ? keyClients.get(index).runtimeClient() : keyClients.get(index).client();
+                var options = chatOptions(selectedModel);
+                if (runtimeDecision) options.setInternalToolExecutionEnabled(false);
+                String content = client.prompt()
+                        .options(options)
                         .system(systemPrompt).user(userPrompt).call().content();
                 activeKeyIndex.set(index);
                 log.info("模型调用成功：model={}，Key[{}]，耗时 {} ms", selectedModel, index,
@@ -241,13 +258,14 @@ public class DeepSeekModelGateway implements ModelGateway {
      * @param defaultModel 默认模型
      * @return ChatClient
      */
-    private ChatClient createClient(String baseUrl, String apiKey, String defaultModel) {
+    private KeyClient createClient(String baseUrl, String apiKey, String defaultModel) {
         OpenAiApi api = OpenAiApi.builder().baseUrl(baseUrl).apiKey(apiKey).build();
         OpenAiChatModel model = OpenAiChatModel.builder().openAiApi(api)
                 .defaultOptions(OpenAiChatOptions.builder().model(defaultModel).temperature(0.2).build())
                 .build();
-        if (repoFileReader == null) return ChatClient.create(model);
-        return ChatClient.builder(model).defaultTools(repoFileReader).build();
+        ChatClient runtimeClient = ChatClient.create(model);
+        ChatClient sourceClient = repoFileReader == null ? runtimeClient : ChatClient.builder(model).defaultTools(repoFileReader).build();
+        return new KeyClient(sourceClient, runtimeClient);
     }
 
     /**
@@ -331,6 +349,6 @@ public class DeepSeekModelGateway implements ModelGateway {
      *
      * @param client 模型客户端
      */
-    private record KeyClient(ChatClient client) {
+    private record KeyClient(ChatClient client, ChatClient runtimeClient) {
     }
 }

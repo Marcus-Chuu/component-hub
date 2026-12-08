@@ -25,4 +25,9 @@ public interface PreviewCommandRunner {
      */
     int run(List<String> command, Path workDirectory, Path stdinFile, Path stdoutFile, Path stderrFile,
             Duration timeout) throws IOException, InterruptedException;
+
+    default int run(List<String> command, Path workDirectory, Path stdinFile, Path stdoutFile, Path stderrFile,
+                    Duration timeout, PreviewRuntimeContext runtime) throws IOException, InterruptedException {
+        return run(runtime == null ? command : runtime.command(command), workDirectory, stdinFile, stdoutFile, stderrFile, timeout);
+    }
 }

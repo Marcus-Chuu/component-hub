@@ -1,0 +1,10 @@
+.metric-card { min-width: 180px; padding: 22px; border: 1px solid #e0e6f0; border-radius: 14px; background: white; color: #26334a; font-family: sans-serif; }
+.metric-card header, .metric-card footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.metric-card h3 { margin: 0; font-size: 14px; font-weight: 500; }
+.metric-card__badge { padding: 4px 8px; border-radius: 5px; font-size: 11px; color: var(--metric-accent, #4d72ef); background: #eef3ff; }
+.metric-card strong { display: block; margin-top: 20px; font-size: 32px; }
+.metric-card p { color: #16845c; font-size: 13px; }
+.metric-card p.metric-card__negative { color: #bb4356; }
+.metric-card p span, .metric-card footer { color: #79869b; font-size: 12px; }
+.metric-card footer { border-top: 1px solid #edf0f6; padding-top: 14px; }
+.metric-card button { color: var(--metric-accent, #4d72ef); border: none; background: none; cursor: pointer; }

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.option.infrastructure.OptionMapper">
+    <!-- Count historical references as well as active records; never orphan their display names. -->
+    <sql id="departmentColumns">
+        d.id, d.code, d.name, d.status, cast(null as number(19)) as department_id, cast(null as varchar2(128)) as department_name,
+        0 as sort_no, d.version_lock,
+        (select count(*) from sys_user u where u.dept_id = d.id) as users,
+        (select count(*) from biz_system s where s.dept_id = d.id and s.deleted = 0) as systems,
+        (select count(*) from component_category c where c.dept_id = d.id and c.deleted = 0) as categories,
+        (select count(*) from component c where c.dept_id = d.id) as components,
+        0 as repositories, 0 as tasks, 0 as scan_logs, d.created_at, d.updated_at
+    </sql>
+    <sql id="systemColumns">
+        s.id, s.code, s.name, s.status, s.dept_id as department_id, d.name as department_name, s.sort_no, s.version_lock,
+        0 as users, 0 as systems, 0 as categories,
+        (select count(*) from component c where c.system_id = s.id) as components,
+        (select count(*) from system_repository r where r.system_id = s.id) as repositories,
+        (select count(*) from ai_parse_task t where t.system_id = s.id) as tasks,
+        (select count(*) from auto_draft_log l where l.system_id = s.id) as scan_logs, s.created_at, s.updated_at
+    </sql>
+    <select id="departments" resultType="com.company.componenthub.option.infrastructure.OptionMapper$OptionRow">
+        select <include refid="departmentColumns"/> from sys_department d where d.deleted = 0
+        <if test="keyword != null">and (upper(d.code) like upper(#{keyword}) escape '\' or upper(d.name) like upper(#{keyword}) escape '\')</if>
+        <if test="status != null">and d.status = #{status}</if>
+        order by d.id
+    </select>
+    <select id="systems" resultType="com.company.componenthub.option.infrastructure.OptionMapper$OptionRow">
+        select <include refid="systemColumns"/> from biz_system s left join sys_department d on d.id = s.dept_id where s.deleted = 0
+        <if test="keyword != null">and (upper(s.code) like upper(#{keyword}) escape '\' or upper(s.name) like upper(#{keyword}) escape '\')</if>
+        <if test="status != null">and s.status = #{status}</if>
+        order by s.sort_no, s.id
+    </select>
+    <select id="department" resultType="com.company.componenthub.option.infrastructure.OptionMapper$OptionRow">
+        select <include refid="departmentColumns"/> from sys_department d where d.id = #{id} and d.deleted = 0
+    </select>
+    <select id="system" resultType="com.company.componenthub.option.infrastructure.OptionMapper$OptionRow">
+        select <include refid="systemColumns"/> from biz_system s left join sys_department d on d.id = s.dept_id where s.id = #{id} and s.deleted = 0
+    </select>
+    <select id="lockDepartment" resultType="long">select id from sys_department where id = #{id} and deleted = 0 for update</select>
+    <select id="lockSystem" resultType="long">select id from biz_system where id = #{id} and deleted = 0 for update</select>
+    <select id="departmentCodeCount" resultType="int">select count(*) from sys_department where upper(code) = upper(#{code})</select>
+    <select id="systemCodeCount" resultType="int">select count(*) from biz_system where upper(code) = upper(#{code})</select>
+    <select id="nextDepartmentId" resultType="long">select seq_sys_department.nextval from dual</select>
+    <select id="nextSystemId" resultType="long">select seq_biz_system.nextval from dual</select>
+    <insert id="insertDepartment">
+        insert into sys_department (id, code, name, status, created_by, updated_by)
+        values (#{id}, #{option.code}, #{option.name}, #{option.status}, #{actor}, #{actor})
+    </insert>
+    <insert id="insertSystem">
+        insert into biz_system (id, code, name, status, dept_id, sort_no, created_by, updated_by)
+        values (#{id}, #{option.code}, #{option.name}, #{option.status}, #{option.departmentId}, #{option.sortNo}, #{actor}, #{actor})
+    </insert>
+    <sql id="bump">updated_by = #{actor}, updated_at = systimestamp, version_lock = version_lock + 1</sql>
+    <sql id="current">where id = #{id} and deleted = 0 and version_lock = #{version}</sql>
+    <update id="updateDepartment">
+        update sys_department set code = #{option.code}, name = #{option.name}, status = #{option.status}, <include refid="bump"/> <include refid="current"/>
+    </update>
+    <update id="updateSystem">
+        update biz_system set code = #{option.code}, name = #{option.name}, status = #{option.status}, dept_id = #{option.departmentId}, sort_no = #{option.sortNo}, <include refid="bump"/> <include refid="current"/>
+    </update>
+    <update id="deleteDepartment">
+        update sys_department set deleted = 1, status = 'DISABLED', <include refid="bump"/> <include refid="current"/>
+        and not exists (select 1 from sys_user where dept_id = #{id})
+        and not exists (select 1 from biz_system where dept_id = #{id} and deleted = 0)
+        and not exists (select 1 from component_category where dept_id = #{id} and deleted = 0)
+        and not exists (select 1 from component where dept_id = #{id})
+    </update>
+    <update id="deleteSystem">
+        update biz_system set deleted = 1, status = 'DISABLED', <include refid="bump"/> <include refid="current"/>
+        and not exists (select 1 from component where system_id = #{id})
+        and not exists (select 1 from system_repository where system_id = #{id})
+        and not exists (select 1 from ai_parse_task where system_id = #{id})
+        and not exists (select 1 from auto_draft_log where system_id = #{id})
+    </update>
+</mapper>

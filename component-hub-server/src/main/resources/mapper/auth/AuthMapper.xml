@@ -10,11 +10,18 @@
                u.password_hash,
                u.dept_id,
                d.name as department_name,
-               u.status
+               u.status,
+               u.version_lock
           from sys_user u
           join sys_department d on d.id = u.dept_id and d.deleted = 0
          where upper(u.employee_no) = upper(#{employeeNo})
            and u.deleted = 0
+    </select>
+
+    <select id="findSession" resultType="com.company.componenthub.auth.infrastructure.AuthMapper$SessionRow">
+        select u.id, u.status, u.version_lock from sys_user u
+          join sys_department d on d.id = u.dept_id and d.deleted = 0
+         where u.id = #{userId} and u.deleted = 0
     </select>
 
     <select id="findRoles" resultType="java.lang.String">
@@ -30,7 +37,6 @@
         select count(*)
           from sys_user
          where upper(employee_no) = upper(#{employeeNo})
-           and deleted = 0
     </select>
 
     <select id="countDepartment" resultType="int">

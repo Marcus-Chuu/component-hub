@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { IconBox, IconCategory, IconClockBolt, IconFileDescription, IconGitBranch, IconSparkles } from '@tabler/icons-vue'
+import { computed } from 'vue'
+import { IconBox, IconCategory, IconClockBolt, IconFileDescription, IconGitBranch, IconSparkles, IconUsers, IconAdjustments } from '@tabler/icons-vue'
+import { useUserStore } from '../stores/user'
 
-const groups = [
+const user = useUserStore()
+const groups = computed(() => [
   { title: '组件维护', items: [{ label: '组件录入', to: '/admin/components/create', icon: IconFileDescription }, { label: 'AI 组件解析', to: '/admin/components/ai-import', icon: IconSparkles }] },
   { title: '分类管理', items: [{ label: '分类管理', to: '/admin/categories', icon: IconCategory }] },
-  { title: '系统配置', items: [{ label: '系统仓库配置', to: '/admin/system-repositories', icon: IconGitBranch }, { label: '自动扫描', to: '/admin/auto-scan', icon: IconClockBolt }] },
-]
+  { title: '系统配置', items: [{ label: '系统仓库配置', to: '/admin/system-repositories', icon: IconGitBranch }, { label: '自动扫描', to: '/admin/auto-scan', icon: IconClockBolt }, ...(user.isAdmin ? [{ label: '用户管理', to: '/admin/users', icon: IconUsers }, { label: '基础选项管理', to: '/admin/options', icon: IconAdjustments }] : [])] },
+])
 </script>
 
 <template>

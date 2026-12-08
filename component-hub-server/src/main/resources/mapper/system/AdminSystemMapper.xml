@@ -8,7 +8,7 @@
                s.dept_id as department_id,
                d.name as department_name
           from biz_system s
-          join sys_department d on d.id = s.dept_id and d.deleted = 0
+          join sys_department d on d.id = s.dept_id and d.deleted = 0 and d.status = 'ENABLED'
          where s.deleted = 0
            and s.status = 'ENABLED'
         <if test="!admin">

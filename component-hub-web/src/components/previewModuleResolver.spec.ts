@@ -118,10 +118,8 @@ describe('previewModuleResolver', () => {
     const runtime = loadRuntime()
     const notes: string[] = []
     expect(await resolve(runtime, 'src/data/options.json', notes)).toEqual({ type: '.mjs', content: 'export default {"a":1};' })
-    const jsx = await resolve(runtime, 'src/Legacy.tsx', notes, { ...files, 'src/Legacy.tsx': 'export const Legacy = () => <div />' })
-    expect(jsx.type).toBe('.mjs')
-    expect(jsx.content).toContain('export default __previewStub')
-    expect(notes.join('|')).toContain('Legacy.tsx')
+    expect(() => runtime.previewResolveModule({ ...files, 'src/Legacy.tsx': 'export const Legacy = () => <div />' }, 'src/Legacy.tsx', notes))
+      .toThrow('不支持编译关联文件类型：src/Legacy.tsx')
   })
 
   it('inlines repository type declarations and keeps the real module type', async () => {
@@ -168,13 +166,14 @@ describe('previewModuleResolver', () => {
     expect(runtime.previewVendorKey('weird~name')).toBe('__preview_vendor__/weird~~name.mjs')
 
     const served = await resolve(runtime, 'lodash-es', notes, bundled)
-    expect(served.type).toBe('.mjs')
-    expect(served.content).toContain('export const debounce')
+    expect(served).toEqual({ type: '.preview-vendor', content: '__preview_vendor__/lodash-es.mjs' })
+    const artifact = await resolve(runtime, '__preview_vendor__/lodash-es.mjs', notes, bundled)
+    expect(artifact.type).toBe('.mjs')
+    expect(artifact.content).toContain('export const debounce')
     // 只打包了整包时，子路径也退回到整包产物
     const subpath = await resolve(runtime, 'lodash-es/debounce', notes, bundled)
-    expect(subpath.type).toBe('.mjs')
-    expect(subpath.content).toContain('export const debounce')
-    expect(await resolve(runtime, '@company/ui', notes, bundled)).toEqual({ type: '.mjs', content: 'export const Button = {}' })
+    expect(subpath).toEqual({ type: '.preview-vendor', content: '__preview_vendor__/lodash-es.mjs' })
+    expect(await resolve(runtime, '@company/ui', notes, bundled)).toEqual({ type: '.preview-vendor', content: '__preview_vendor__/~acompany~sui.mjs' })
     // 打包成功后不再产生降级提示
     expect(notes).toEqual([])
   })
@@ -190,15 +189,14 @@ describe('previewModuleResolver', () => {
     expect(legacy.type).toBe('.mjs')
   })
 
-  it('falls back to a callable stub for external packages and reports them', async () => {
+  it('rejects missing runtime packages instead of returning an invalid default-only proxy', async () => {
     const runtime = loadRuntime()
     const notes: string[] = []
-    const stubbed = await resolve(runtime, 'lodash-es', notes)
-    expect(stubbed.type).toBe('.mjs')
-    expect(stubbed.content).toContain('export default __previewStub')
+    expect(() => runtime.previewResolveModule(files, 'lodash-es', notes)).toThrow('无法加载运行依赖：lodash-es')
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('lodash-es')
-    expect(await resolve(runtime, 'element-plus', notes)).toEqual({ type: '.mjs', content: 'export default {};' })
+    expect(() => runtime.previewResolveModule(files, 'element-plus', notes)).toThrow('预置运行时模块未加载')
+    expect(await resolve(runtime, 'element-plus/dist/index.css', notes)).toEqual({ type: '.mjs', content: '' })
     expect(notes).toHaveLength(1)
   })
 
@@ -235,12 +233,7 @@ describe('previewModuleResolver', () => {
     const runtime = loadRuntime()
     const notes: string[] = []
     const scope = { 'index.vue': '<template><div /></template>' }
-    const module = runtime.previewResolveModule(scope, 'HubButton.vue', notes)
-    expect(module.type).toBe('.mjs')
-    expect(notes).toHaveLength(1)
-    expect(notes[0]).toContain('HubButton.vue')
-    // 这是仓库内文件缺失，不是沙箱没有预置的企业依赖
-    expect(notes[0]).toContain('关联文件')
+    expect(() => runtime.previewResolveModule(scope, 'HubButton.vue', notes)).toThrow('没有唯一匹配的关联文件：HubButton.vue')
   })
 
   it('strips TypeScript assertions inside template expressions', async () => {

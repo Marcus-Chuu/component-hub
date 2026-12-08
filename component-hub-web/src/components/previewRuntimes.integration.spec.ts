@@ -29,7 +29,6 @@ const preview = {
       "import { format } from '@/utils/format'",
       "import { useClick } from '@/hooks/useClick'",
       "import { debounce } from 'lodash-es'",
-      "import { createPinia } from 'pinia'",
       'const props = defineProps<FancyProps>()',
       "const label = format(props.text) + debounce('!')",
       '</script>',
@@ -134,6 +133,196 @@ async function runFrame(name: string, srcdoc: string, payload: Record<string, un
 }
 
 describe('preview runtimes', () => {
+  it.each([2, 3])('renders a real upload component through a generated demo, with mock requests and overrides in Vue %s', async (major) => {
+    const key = 'src/Upload.vue'
+    const entry = '.component-hub-preview/' + 'b'.repeat(64) + '.vue'
+    const demo = `<template><section><PreviewTarget v-bind="targetProps" v-on="targetListeners"><template #default>{{ previewSlots.default || '模拟上传' }}</template></PreviewTarget></section></template>
+      <script>import PreviewTarget from '../src/Upload.vue'; export default {
+        components: { PreviewTarget }, props: { previewProps: {type:Object,default:()=>({})}, previewListeners: {type:Object,default:()=>({})}, previewSlots: {type:Object,default:()=>({})} },
+        data() { return { files: [{name: '演示文件.pdf'}] } },
+        computed: { targetProps() { return {fileList: this.files, label:'示例参数', httpRequest:this.mockUpload, ...this.previewProps} }, targetListeners() { return {...this.previewListeners} } },
+        methods: { mockUpload(request) { request.onProgress({percent:50}); setTimeout(() => request.onSuccess({mock:true}), 20); } }
+      }</script>`
+    const source = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      '__preview_demo__.json': JSON.stringify({ entryFile: entry, componentEntry: key, generatedBy: 'MODEL' }),
+      [entry]: demo,
+      [key]: `<template><section class="real-upload"><strong>仓库上传组件</strong><span>{{ fileList[0].name }} / {{ label }}</span><button @click="upload"><slot/></button><em>{{ status }}</em></section></template>
+        <script>export default { props:{fileList:Array,label:String,httpRequest:Function,selection:String,modelValue:String}, model:{prop:'selection',event:'change'},
+          data() { return {status:'待上传'} }, methods:{upload() {this.httpRequest({onProgress: p => {this.status = '进度' + p.percent}, onSuccess: data => {this.status='模拟上传成功';this.$emit('uploaded',data);this.$emit('${major === 2 ? 'change' : 'update:modelValue'}','已选文件')} })} } }</script>`,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'Upload', preview: source, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const payload = { source: 'component-hub-preview-host', type: 'render', renderId: 1, sourceKey: 'upload-demo-' + major,
+      forceReload: true, preview: source, vueMajor: major, demoEntry: entry, demoProps: {}, demoSlots: {},
+      componentProps: {fileList:[],label:'文档默认值',selection:'',modelValue:''}, slots: {}, events: ['uploaded'],
+    }
+    const result = await runFrame('upload-demo-' + major, srcdoc, payload, async (dom, messages) => {
+      expect(dom.window.document.body.textContent).toContain('演示文件.pdf / 示例参数')
+      const button = dom.window.document.querySelector('button')!
+      expect(button.textContent).toBe('模拟上传')
+      button.click()
+      await waitFor(() => !!dom.window.document.body.textContent?.includes('模拟上传成功'))
+      expect(messages.some(m => m.type === 'event' && m.name === 'uploaded' && String(m.payload).includes('mock'))).toBe(true)
+      expect(messages.some(m => m.type === 'event' && m.name === (major === 2 ? 'change' : 'update:modelValue') && m.value === '已选文件')).toBe(true)
+      if (major === 2) expect(messages.some(m => m.type === 'event' && m.modelProp === 'selection')).toBe(true)
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', {source:dom.window, data:{...payload, renderId:2,
+        forceReload:false, preview:undefined, demoProps:{fileList:[{name:'手动覆盖.txt'}],label:'参数已更新'},demoSlots:{default:'重新选择'},
+      }}))
+      await waitFor(() => messages.some(m => m.type === 'rendered' && m.renderId === 2))
+      expect(dom.window.document.body.textContent).toContain('手动覆盖.txt / 参数已更新')
+      expect(dom.window.document.querySelector('button')?.textContent).toBe('重新选择')
+    })
+    expect(result.errors).toEqual([])
+    expect(result.text).toContain('仓库上传组件')
+    expect(result.rendered).toBe(true)
+  }, 60000)
+
+  it.each([2, 3])('preserves a callable default and its named methods in Vue %s', async (major) => {
+    const key = 'src/CallableApi.vue'
+    const source = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      [key]: `<template><p>{{ label }}</p></template><script>import api, { get } from 'axios'; export default { data() { return { label: api() + '/' + get() } } }</script>`,
+      '__preview_vendor__/axios.mjs': `function api() { return '默认函数'; } api.get = () => '具名方法'; export default api;`,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'CallableApi', preview: source, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('callable-api-' + major, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'callable-api', forceReload: true, preview: source, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    })
+    expect(result.errors).toEqual([])
+    expect(result.text).toContain('默认函数/具名方法')
+  }, 60000)
+
+  it('uses the CommonJS namespace bridge in the example runtime as well', async () => {
+    const component = { entryFile: 'src/ExampleCjs.vue', files: {
+      '__preview_runtime__.json': '{"vueMajor":2}',
+      'src/ExampleCjs.vue': `<template><md-button /></template><script>import { Button } from 'mand-mobile'; export default { components: { [Button.name]: Button } }</script>`,
+      '__preview_vendor__/mand-mobile.mjs': `import { h } from 'vue'; const Button = { name: 'MdButton', render() { return h('button', '示例 CommonJS'); } }; export const __componentHubPreviewExports = { Button, default: { install() {} } }; export default __componentHubPreviewExports.default;`,
+    }, warnings: [], defaultSlot: '' }
+    const exampleSource = '<template><hub-component /></template>'
+    const wrapper = mount(ExampleStaticPreview, { props: { example: { title: 'CommonJS', framework: 'Vue 2', description: '', sourceCode: exampleSource }, preview: component, componentCode: 'ExampleCjs' } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('example-cjs', srcdoc, { source: 'component-hub-example-host', type: 'render', renderId: 1, vueMajor: 2,
+      exampleFile: 'example.vue', exampleSource, componentEntry: component.entryFile, componentFiles: component.files, componentCode: 'ExampleCjs', entryName: 'ExampleCjs',
+    })
+    expect(result.errors).toEqual([])
+    expect(result.warnings).toEqual([])
+    expect(result.text).toContain('示例 CommonJS')
+  }, 60000)
+
+  it.each([
+    { major: 2, esModule: false }, { major: 3, esModule: false },
+    { major: 2, esModule: true }, { major: 3, esModule: true },
+  ])('preserves named imports from real esbuild CommonJS in Vue $major, Babel interop $esModule', async ({ major, esModule }) => {
+    // esbuild must run in Node's own Uint8Array realm, not jsdom's browser realm.
+    const output = execFileSync(process.execPath, ['-e', `
+      require('esbuild').build({
+        stdin: { contents: "import * as m from 'legacy-ui'; export * from 'legacy-ui'; export const __componentHubPreviewExports = m; export default m.default !== undefined ? m.default : m;" },
+        bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2020', external: ['vue'],
+        plugins: [{ name: 'commonjs-fixture', setup(builder) {
+          builder.onResolve({ filter: /^legacy-ui$/ }, () => ({ path: 'legacy-ui', namespace: 'fixture' }));
+          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'js', contents: ${JSON.stringify(`
+          const Vue = require('vue');
+          const Button = { name: 'MdButton', render() { return Vue.h('button', 'CommonJS 组件'); } };
+          ${esModule ? "exports.__esModule = true; exports.Button = Button; exports.default = { install() {} };" : "module.exports = { Button };"}
+          `)} }));
+        } }]
+      }).then(result => process.stdout.write(result.outputFiles[0].text));
+    `], { encoding: 'utf8', timeout: 10000 })
+    const key = 'src/CommonJsUi.vue'
+    const source = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      [key]: `<template><md-button /></template><script>import { Button } from 'mand-mobile'; export default { components: { [Button.name]: Button } }</script>`,
+      '__preview_vendor__/mand-mobile.mjs': output,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'CommonJsUi', preview: source, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('commonjs-ui-' + major + '-' + esModule, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'commonjs-ui', forceReload: true, preview: source, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    })
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('CommonJS 组件')
+  }, 60000)
+
+  it.each([2, 3])('reports a missing named UI dependency before undefined.name can occur in Vue %s', async (major) => {
+    const key = 'src/components/contact-list/checkList.vue'
+    const broken = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      [key]: `<template><md-button /></template><script>import { Button } from 'mand-mobile'; export default { components: { [Button.name]: Button } }</script>`,
+    }, warnings: ['仓库依赖安装失败：babel-runtime tgz 返回 404'], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'CheckList', preview: broken, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('missing-ui-' + major, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'missing-ui', forceReload: true, preview: broken, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    }, async dom => {
+      expect(dom.window.document.getElementById('preview-root')?.textContent).toContain('预览未能启动')
+    })
+    expect(result.errors.join('|')).toContain('无法加载运行依赖：mand-mobile')
+    expect(result.errors.join('|')).toContain('依赖加载与组件编译')
+    expect(result.errors.join('|')).toContain(key)
+    expect(result.errors.join('|')).not.toContain("reading 'name'")
+    expect(result.notes.join('|')).toContain('mand-mobile')
+    expect(result.rendered).toBe(false)
+  }, 60000)
+
+  it.each([2, 3])('renders a named UI import after its real module artifact is present in Vue %s', async (major) => {
+    const key = 'src/UiButton.vue'
+    const bundled = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      [key]: `<template><md-button /></template><script>import { Button } from 'mand-mobile'; export default { components: { [Button.name]: Button } }</script>`,
+      '__preview_vendor__/mand-mobile.mjs': `import { h } from 'vue'; export const Button = { name: 'MdButton', render() { return h('button', '已加载组件'); } };`,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'UiButton', preview: bundled, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('bundled-ui-' + major, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'bundled-ui', forceReload: true, preview: bundled, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    })
+    expect(result.errors).toEqual([])
+    expect(result.notes).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('已加载组件')
+  }, 60000)
+
+  it.each([2, 3])('keeps a genuine undefined data error distinct from missing dependencies in Vue %s', async (major) => {
+    const key = 'src/UndefinedData.vue'
+    const broken = { entryFile: key, files: {
+      '__preview_runtime__.json': JSON.stringify({ vueMajor: major }),
+      [key]: `<template><div/></template><script>export default { created() { this.missingUser.name; } }</script>`,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'UndefinedData', preview: broken, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('undefined-data-' + major, srcdoc, { source: 'component-hub-preview-host', type: 'render', renderId: 1,
+      sourceKey: 'undefined-data', forceReload: true, preview: broken, vueMajor: major, componentProps: {}, slots: {}, events: [],
+    })
+    expect(result.errors.join('|')).toContain('name')
+    expect(result.errors.join('|')).toContain('组件挂载')
+    expect(result.errors.join('|')).toContain(key)
+    expect(result.notes).toEqual([])
+    expect(result.rendered).toBe(false)
+  }, 60000)
+
+  it('captures Vue 2 example initialization errors before mounting the root instance', async () => {
+    const source = `<template><div/></template><script>export default { created() { this.missingUser.name; } }</script>`
+    const wrapper = mount(ExampleStaticPreview, { props: { example: { title: '错误上下文', framework: 'Vue 2', description: '', sourceCode: source }, componentCode: 'ErrorExample' } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('example-created-error', srcdoc, { source: 'component-hub-example-host', type: 'render', renderId: 1, vueMajor: 2,
+      exampleFile: 'example.vue', exampleSource: source, componentEntry: '', componentFiles: {}, componentCode: 'ErrorExample',
+    })
+    expect(result.errors.join('|')).toContain('示例初始化')
+    expect(result.errors.join('|')).toContain('name')
+    expect(result.rendered).toBe(false)
+  }, 60000)
+
   it.runIf(existsSync(resolve('../component-hub-server/config/preview-style-tools/node_modules/sass'))).each([2, 3])('renders actual server-compiled scoped Sass CSS in Vue %s without downgrading', async (major) => {
     const repository = await mkdtemp(join(tmpdir(), 'hub-style-frame-'))
     try {
@@ -327,7 +516,7 @@ describe('preview runtimes', () => {
     expect(result.text).toContain('格式化:你好!')
     expect(result.text).toContain('点子')
     // 没能打包的依赖仍然降级并如实提示
-    expect(result.notes.join('|')).toContain('pinia')
+    expect(result.notes.join('|')).not.toContain('pinia')
     expect(result.notes.join('|')).not.toContain('lodash-es')
     expect(result.notes.join('|')).toContain('index.scss')
   }, 60000)

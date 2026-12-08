@@ -25,11 +25,13 @@ public interface AuthMapper {
      */
     List<String> findRoles(@Param("userId") Long userId);
 
+    Optional<SessionRow> findSession(@Param("userId") Long userId);
+
     /**
      * description : 统计指定员工工号是否已经注册
      *
      * @param employeeNo 员工工号
-     * @return 匹配的有效用户数量
+     * @return 匹配的账号数量，包含保留工号的已注销账号
      */
     int countEmployee(@Param("employeeNo") String employeeNo);
 
@@ -81,6 +83,8 @@ public interface AuthMapper {
      * @param status 用户状态
      */
     record UserRow(Long id, String employeeNo, String name, String passwordHash, Long deptId,
-                   String departmentName, String status) {
+                   String departmentName, String status, long versionLock) {
     }
+
+    record SessionRow(Long id, String status, long versionLock) { }
 }

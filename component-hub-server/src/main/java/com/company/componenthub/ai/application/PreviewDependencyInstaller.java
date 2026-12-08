@@ -31,6 +31,9 @@ public class PreviewDependencyInstaller {
         this.runner = runner;
     }
     public synchronized List<String> ensure(Path workTree) {
+        return ensure(workTree, null);
+    }
+    public synchronized List<String> ensure(Path workTree, PreviewRuntimeContext runtime) {
         if (!properties.isTrustedBuildEnvironment()) return List.of("未配置受信任的隔离构建环境，禁止自动执行仓库安装命令。");
         if (!properties.isInstallDependencies()) {
             if (Files.isDirectory(workTree.resolve("node_modules"))) return List.of();
@@ -38,19 +41,22 @@ public class PreviewDependencyInstaller {
         }
         try {
             List<String> command = installCommand(workTree);
+            if (runtime != null && !PreviewInstallPlan.create(workTree, properties).manager().equals(runtime.manager())) {
+                throw new IOException("当前子包需要不同包管理器，请拆分预览入口或配置对应运行环境");
+            }
             Path marker = workTree.resolve("node_modules").resolve(MARKER);
-            String signature = signature(workTree, command);
+            String signature = signature(workTree, command, runtime);
             if (Files.isDirectory(marker.getParent()) && !marker.getParent().toRealPath().startsWith(workTree.toRealPath())) {
                 return List.of("node_modules 链接指向仓库外部，禁止修改共享依赖目录。");
             }
             if (Files.isDirectory(marker.getParent()) && signature.equals(readMarker(marker))) return List.of();
             Files.deleteIfExists(marker);
-            return install(workTree, marker, command);
+            return install(workTree, marker, command, runtime);
         } catch (IOException | IllegalArgumentException exception) {
             return List.of("仓库依赖安装配置错误：" + PreviewBuildDiagnostics.redact(exception.getMessage()));
         }
     }
-    private List<String> install(Path workTree, Path marker, List<String> command) {
+    private List<String> install(Path workTree, Path marker, List<String> command, PreviewRuntimeContext runtime) {
         Path workspace = null;
         String status = "启动失败";
         List<String> result = List.of();
@@ -65,7 +71,24 @@ public class PreviewDependencyInstaller {
             PreviewInstallInputsSnapshot snapshot = properties.isStrictLockfile() ? null : PreviewInstallInputsSnapshot.capture(workTree, workspace);
             int exit;
             try {
-                exit = runner.run(command, workTree, stdin, stdout, stderr, properties.getInstallTimeout());
+                exit = runner.run(command, workTree, stdin, stdout, stderr, properties.getInstallTimeout(), runtime);
+                String firstOutput = PreviewBuildDiagnostics.read(stderr) + "\n" + PreviewBuildDiagnostics.read(stdout);
+                List<String> retry = exit == 0 ? List.of() : PreviewInstallPlan.retryWithoutClassicYarnLock(command, properties.isStrictLockfile(), firstOutput);
+                if (!retry.isEmpty()) {
+                    Path firstLog = PreviewBuildDiagnostics.persist(properties, workTree, "install-original", command, "exit=" + exit,
+                            PreviewBuildDiagnostics.read(stdout), PreviewBuildDiagnostics.read(stderr));
+                    log.warn("Yarn 锁定压缩包地址返回 404，使用同一显式配置源重新解析一次，不读取或写入锁文件；首次日志：{}", firstLog);
+                    // Separate outputs preserve both attempts, including when the retry times out or is interrupted.
+                    Path retryOut = workspace.resolve("retry.log");
+                    Path retryErr = workspace.resolve("retry.err");
+                    command = retry;
+                    try {
+                        exit = runner.run(command, workTree, stdin, retryOut, retryErr, properties.getInstallTimeout(), runtime);
+                    } finally {
+                        Files.writeString(stdout, "已针对锁定压缩包 404 使用同一配置源重新解析一次；首次日志：" + firstLog + "\n" + PreviewBuildDiagnostics.read(retryOut));
+                        Files.writeString(stderr, PreviewBuildDiagnostics.read(retryErr));
+                    }
+                }
             } finally {
                 if (snapshot != null) {
                     try { snapshot.restore(workTree); }
@@ -78,26 +101,26 @@ public class PreviewDependencyInstaller {
                 String detail = PreviewBuildDiagnostics.installationSummary(output);
                 String hint = PreviewBuildDiagnostics.hint(output);
                 log.warn("组件仓库依赖安装失败：仓库={}，退出码={}，错误={}，建议={}", workTree, exit, detail, hint);
-                result = List.of("仓库依赖安装失败：" + detail + "；" + hint + "；第三方依赖仍按空实现降级。");
+                result = List.of("仓库依赖安装失败：" + detail + "；" + hint + "；依赖未就绪，引用这些模块的预览暂不可用。");
             } else {
                 Files.createDirectories(marker.getParent());
                 // Cache post-install state: npm install can create/update the lockfile.
-                Files.writeString(marker, signature(workTree, installCommand(workTree)), StandardCharsets.UTF_8);
+                Files.writeString(marker, signature(workTree, installCommand(workTree), runtime), StandardCharsets.UTF_8);
                 log.info("组件仓库依赖安装完成：仓库={}", workTree);
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             status = "安装被中断";
-            result = List.of("仓库依赖安装被中断，第三方依赖仍按空实现降级。");
+            result = List.of("仓库依赖安装被中断，引用未安装模块的预览暂不可用。");
         } catch (IOException | RuntimeException exception) {
             status = PreviewBuildDiagnostics.redact(exception.getMessage());
             String hint = status.contains("Cannot run program") ? "；请在隔离构建环境安装仓库要求的包管理器，并配置服务账号 PATH（Windows 使用 .cmd）" : "";
-            result = List.of("仓库依赖安装异常：" + status + hint + "；第三方依赖仍按空实现降级。");
+            result = List.of("仓库依赖安装异常：" + status + hint + "；引用未安装模块的预览暂不可用。");
             log.warn("组件仓库依赖安装异常：仓库={}，异常={}", workTree, status);
         } finally {
             if (workspace != null) {
                 try {
-                    Path file = PreviewBuildDiagnostics.persist(properties, workTree, "install", command, status,
+                    Path file = PreviewBuildDiagnostics.persist(properties, workTree, "install", runtime == null ? command : runtime.command(command), status,
                             PreviewBuildDiagnostics.read(workspace.resolve("install.log")), PreviewBuildDiagnostics.read(workspace.resolve("install.err")));
                     log.info("组件仓库安装日志：{}", file);
                     if (!result.isEmpty()) result = List.of(result.getFirst() + "；安装日志：" + file);
@@ -111,13 +134,13 @@ public class PreviewDependencyInstaller {
         return result;
     }
     List<String> installCommand(Path workTree) throws IOException { return PreviewInstallPlan.create(workTree, properties).command(); }
-    private String signature(Path root, List<String> command) throws IOException {
+    private String signature(Path root, List<String> command, PreviewRuntimeContext runtime) throws IOException {
         List<Path> files = new ArrayList<>();
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             int visited;
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs) throws IOException {
                 if (++visited > 20000) throw new IOException("仓库过大，依赖签名扫描超过 20000 个目录");
-                return !directory.equals(root) && Set.of("node_modules", ".git", ".yarn", "dist", "build", ".next", "coverage").contains(directory.getFileName().toString())
+                return !directory.equals(root) && Set.of("node_modules", ".git", ".yarn", ".component-hub-preview", "dist", "build", ".next", "coverage").contains(directory.getFileName().toString())
                         ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
@@ -133,6 +156,7 @@ public class PreviewDependencyInstaller {
         files.sort(Path::compareTo);
         StringBuilder input = new StringBuilder("preview-install-v2\n" + command + "\n" + properties.isStrictLockfile()
                 + "\n" + properties.getRegistry() + "\n" + properties.getCacheDirectory() + "\n" + properties.getNpmUserconfig());
+        if (runtime != null) input.append('\n').append(runtime.fingerprint());
         if (!properties.getNpmUserconfig().isBlank()) input.append('\n').append(hash(Files.readAllBytes(Path.of(properties.getNpmUserconfig()))));
         for (Path file : files) input.append('\n').append(root.relativize(file)).append(':').append(hash(Files.readAllBytes(file)));
         return hash(input.toString().getBytes(StandardCharsets.UTF_8));

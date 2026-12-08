@@ -1,0 +1,8 @@
+{
+  "name": "@workbench/utils",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.d.ts", "import": "./src/index.js", "default": "./src/index.js" } },
+  "files": ["src"],
+  "description": "模拟企业私有工具包，供预览依赖打包测试，不访问外网"
+}

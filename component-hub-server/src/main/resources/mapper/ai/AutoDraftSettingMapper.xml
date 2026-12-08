@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.company.componenthub.ai.infrastructure.mapper.AutoDraftSettingMapper">
+
+    <select id="findEnabled" resultType="java.lang.Boolean">
+        select enabled
+          from auto_draft_setting
+         where id = 1
+    </select>
+
+    <insert id="seed">
+        insert into auto_draft_setting (id, enabled, created_by, updated_by)
+        values (1, #{enabled}, #{userId}, #{userId})
+    </insert>
+
+    <update id="updateEnabled">
+        update auto_draft_setting
+           set enabled = #{enabled},
+               updated_by = #{userId},
+               updated_at = systimestamp
+         where id = 1
+    </update>
+</mapper>

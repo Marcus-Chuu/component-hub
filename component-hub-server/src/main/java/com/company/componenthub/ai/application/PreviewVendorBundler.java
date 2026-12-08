@@ -72,6 +72,8 @@ public class PreviewVendorBundler {
      * 仓库依赖安装器
      */
     private final PreviewDependencyInstaller dependencyInstaller;
+    private final PreviewRuntimeCoordinator runtimeCoordinator;
+    private final PreviewDemoService demoService;
 
     /**
      * description : 创建预览依赖打包器
@@ -82,9 +84,23 @@ public class PreviewVendorBundler {
      */
     public PreviewVendorBundler(PreviewBundleProperties properties, PreviewCommandRunner runner,
                                 PreviewDependencyInstaller dependencyInstaller) {
+        this(properties, runner, dependencyInstaller, null);
+    }
+
+    public PreviewVendorBundler(PreviewBundleProperties properties, PreviewCommandRunner runner,
+                                PreviewDependencyInstaller dependencyInstaller, PreviewRuntimeCoordinator runtimeCoordinator) {
+        this(properties, runner, dependencyInstaller, runtimeCoordinator, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PreviewVendorBundler(PreviewBundleProperties properties, PreviewCommandRunner runner,
+                                PreviewDependencyInstaller dependencyInstaller, PreviewRuntimeCoordinator runtimeCoordinator,
+                                PreviewDemoService demoService) {
         this.properties = properties;
         this.runner = runner;
         this.dependencyInstaller = dependencyInstaller;
+        this.runtimeCoordinator = runtimeCoordinator;
+        this.demoService = demoService;
     }
 
     /**
@@ -108,11 +124,30 @@ public class PreviewVendorBundler {
      */
     public CatalogDtos.ComponentPreview enrich(CatalogDtos.ComponentPreview preview, Path workTree,
                                                Map<String, String> aliases) {
+        if (preview == null || workTree == null) return preview;
+        CatalogDtos.ComponentPreview built;
+        Path[] finalRepository = { workTree };
+        PreviewRuntimeContext[] finalRuntime = { null };
+        if (properties.isEnabled() && runtimeCoordinator != null && runtimeCoordinator.enabled()) {
+            built = runtimeCoordinator.build(preview, workTree, (repository, runtime) -> {
+                finalRepository[0] = repository;
+                finalRuntime[0] = runtime;
+                return enrich(preview, repository, aliases, runtime);
+            });
+        } else {
+            built = enrich(preview, workTree, aliases, null);
+        }
+        // Run once after runtime retries; a demo failure must never trigger dependency reinstall/version changes.
+        return demoService == null ? built : demoService.enrich(built, workTree, finalRepository[0], finalRuntime[0]);
+    }
+
+    private CatalogDtos.ComponentPreview enrich(CatalogDtos.ComponentPreview preview, Path workTree,
+                                                Map<String, String> aliases, PreviewRuntimeContext runtime) {
         // Cache success AND failure for this one parse only. A failed workspace install must
         // not run again for styles and every JS dependency; a new parse can still retry.
         Map<Path, List<String>> installations = new LinkedHashMap<>();
         preview = PreviewRuntimeDetector.enrich(preview, workTree);
-        preview = new PreviewStyleCompiler(properties, runner, dependencyInstaller).enrich(preview, workTree, aliases, installations);
+        preview = new PreviewStyleCompiler(properties, runner, dependencyInstaller).enrich(preview, workTree, aliases, installations, runtime);
         if (!properties.isStrictLockfile() && installations.values().stream().anyMatch(List::isEmpty)) {
             preview = withWarnings(preview, List.of(RELAXED_WARNING));
         }
@@ -124,7 +159,7 @@ public class PreviewVendorBundler {
         if (!properties.isTrustedBuildEnvironment()) {
             return withWarnings(preview, List.of("服务端依赖构建未启用：请在对应环境配置里打开 "
                     + "component-hub.preview.bundle.trusted-build-environment（内网还需保证组件仓库能访问 npm 源，"
-                    + "私有源可用 install-command 指定 --registry）；当前依赖按空实现降级。"));
+                    + "私有源通过 registry 指定）；引用未构建模块的预览暂不可用。"));
         }
         LinkedHashMap<String, String> files = new LinkedHashMap<>(preview.files());
         List<String> warnings = new ArrayList<>(preview.warnings());
@@ -140,7 +175,7 @@ public class PreviewVendorBundler {
             try {
                 attempted++;
                 var context = dependencyContext(preview, workTree, specifier);
-                List<String> installNotes = installations.computeIfAbsent(context.installDirectory(), dependencyInstaller::ensure);
+                List<String> installNotes = installations.computeIfAbsent(context.installDirectory(), directory -> dependencyInstaller.ensure(directory, runtime));
                 if (!installNotes.isEmpty()) {
                     for (String note : installNotes) if (!warnings.contains(note)) warnings.add(note);
                     continue;
@@ -152,14 +187,14 @@ public class PreviewVendorBundler {
                             + "；请通过 executable 指定受控 esbuild 路径（安装禁用生命周期脚本）。");
                     continue;
                 }
-                Optional<String> bundle = bundle(executable, context.packageDirectory(), specifier);
+                Optional<String> bundle = bundle(executable, context.packageDirectory(), specifier, runtime);
                 if (bundle.isEmpty()) {
-                    warnings.add(specifier + "（打包失败，预览中按空实现降级）");
+                    warnings.add(specifier + "（打包失败，引用该模块的预览暂不可用）");
                     continue;
                 }
                 long bytes = bundle.get().getBytes(StandardCharsets.UTF_8).length;
                 if (bytes > properties.getMaxSpecifierBytes()) {
-                    warnings.add(specifier + "（打包结果 " + (bytes / 1024) + "KB 超过单个依赖上限，预览中按空实现降级）");
+                    warnings.add(specifier + "（打包结果 " + (bytes / 1024) + "KB 超过单个依赖上限，引用该模块的预览暂不可用）");
                     continue;
                 }
                 if (totalBytes + bytes > properties.getMaxTotalBytes()) {
@@ -171,14 +206,14 @@ public class PreviewVendorBundler {
                 bundled++;
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
-                return withWarnings(preview, List.of("预览依赖打包被中断，第三方依赖仍按空实现降级。"));
+                return withWarnings(preview, List.of("预览依赖打包被中断，引用未构建模块的预览暂不可用。"));
             } catch (IOException | RuntimeException exception) {
                 log.warn("预览依赖打包失败：specifier={}，仓库={}，异常={}", specifier, workTree, exception.getMessage());
-                warnings.add(specifier + "（打包失败：" + exception.getMessage() + "，预览中按空实现降级）");
+                warnings.add(specifier + "（打包失败：" + exception.getMessage() + "，引用该模块的预览暂不可用）");
             }
         }
         if (!overflow.isEmpty()) {
-            warnings.add("预览最多打包 " + properties.getMaxSpecifiers() + " 个第三方依赖，以下依赖仍按空实现降级："
+            warnings.add("预览最多打包 " + properties.getMaxSpecifiers() + " 个第三方依赖，以下依赖未构建："
                     + String.join("、", overflow));
         }
         if (!properties.isStrictLockfile() && installations.values().stream().anyMatch(List::isEmpty) && !warnings.contains(RELAXED_WARNING)) {
@@ -258,6 +293,7 @@ public class PreviewVendorBundler {
         String name = RepositoryImportGraph.cleanSpecifier(specifier);
         return "import * as __previewModule from '" + name + "'\n"
                 + "export * from '" + name + "'\n"
+                + "export const __componentHubPreviewExports = __previewModule\n"
                 + "export default (__previewModule && __previewModule.default !== undefined) ? __previewModule.default : __previewModule\n";
     }
 
@@ -375,7 +411,7 @@ public class PreviewVendorBundler {
      * @throws IOException 执行失败
      * @throws InterruptedException 线程被中断
      */
-    private Optional<String> bundle(Path executable, Path workTree, String specifier) throws IOException, InterruptedException {
+    private Optional<String> bundle(Path executable, Path workTree, String specifier, PreviewRuntimeContext runtime) throws IOException, InterruptedException {
         Path workspace = Files.createTempDirectory("component-hub-preview-");
         boolean archived = false;
         List<String> command = List.of();
@@ -387,7 +423,8 @@ public class PreviewVendorBundler {
             Path output = workspace.resolve("bundle.mjs");
             Files.writeString(stdin, bundleSource(specifier), StandardCharsets.UTF_8);
             command = bundleCommand(executable.toString(), output, specifier, properties.getExtraArgs());
-            int exitCode = runner.run(command, workTree, stdin, stdout, stderr, properties.getTimeout());
+            if (runtime != null) command = runtimeBundleCommand(command, executable, runtime);
+            int exitCode = runner.run(command, workTree, stdin, stdout, stderr, properties.getTimeout(), runtime);
             status = "exit=" + exitCode;
             Path diagnostic = PreviewBuildDiagnostics.persist(properties, workTree, "bundle-" + Integer.toHexString(specifier.hashCode()),
                     command, status, PreviewBuildDiagnostics.read(stdout), PreviewBuildDiagnostics.read(stderr));
@@ -407,6 +444,23 @@ public class PreviewVendorBundler {
             }
             if (archived) deleteQuietly(workspace);
         }
+    }
+
+    private static List<String> runtimeBundleCommand(List<String> command, Path executable, PreviewRuntimeContext runtime) throws IOException {
+        Path script = executable.toRealPath();
+        if (executable.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".cmd")) {
+            script = executable.getParent().resolve("../esbuild/bin/esbuild").normalize();
+            if (!Files.isRegularFile(script)) throw new IOException("运行环境构建需要 esbuild 的 JS CLI 入口，无法解析 " + executable);
+        }
+        boolean javascript;
+        try (var input = Files.newInputStream(script)) {
+            String header = new String(input.readNBytes(160), StandardCharsets.UTF_8);
+            javascript = header.startsWith("#!") && header.lines().findFirst().orElse("").contains("node");
+        }
+        if (!javascript) return command; // Native esbuild binaries run directly.
+        var selected = new ArrayList<>(List.of(runtime.nodeExecutable(), script.toString()));
+        selected.addAll(command.subList(1, command.size()));
+        return List.copyOf(selected);
     }
 
     /**
@@ -436,21 +490,6 @@ public class PreviewVendorBundler {
             total += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
         }
         return total;
-    }
-
-    /**
-     * description : 读取日志文件内容，失败返回空串
-     *
-     * @param path 日志文件
-     * @return 内容摘要
-     */
-    private static String readQuietly(Path path) {
-        try {
-            String content = Files.isRegularFile(path) ? Files.readString(path, StandardCharsets.UTF_8) : "";
-            return content.length() > 500 ? content.substring(0, 500) + "..." : content;
-        } catch (IOException exception) {
-            return "";
-        }
     }
 
     /**
