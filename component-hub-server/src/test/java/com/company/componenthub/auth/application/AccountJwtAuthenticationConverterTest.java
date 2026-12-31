@@ -32,4 +32,10 @@ class AccountJwtAuthenticationConverterTest {
         when(mapper.findRoles(2L)).thenReturn(List.of("USER"));
         assertThat(converter.convert(token(3L)).getAuthorities()).extracting("authority").containsExactly("ROLE_USER");
     }
+    @Test void carriesDatabasePasswordRotationRequirementIntoTheAuthenticatedPrincipal() {
+        when(mapper.findSession(2L)).thenReturn(Optional.of(new AuthMapper.SessionRow(2L,"ENABLED",3,true)));
+        when(mapper.findRoles(2L)).thenReturn(List.of("ADMIN"));
+        var result = converter.convert(token(3L));
+        assertThat(((Jwt) result.getPrincipal()).getClaimAsBoolean("passwordChangeRequired")).isTrue();
+    }
 }

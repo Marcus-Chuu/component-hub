@@ -403,6 +403,55 @@ describe('preview runtimes', () => {
     } as Record<string, string>, defaultSlot: '', warnings: [],
   }
 
+  it('uses Vue 2.7 composition APIs and shared enterprise subpaths in a Vue 2 dialog', async () => {
+    const key = 'src/composition/dialogAdd.vue'
+    const bundle = execFileSync(process.execPath, ['-e', `
+      require('esbuild').build({
+        stdin: { contents: "import * as entry0 from 'cmtter/utils/composition'; import * as entry1 from 'cmtter/utils/numberFormater'; export const __componentHubPreviewEntries = { ['cmtter/utils/composition']: entry0, ['cmtter/utils/numberFormater']: entry1 };" },
+        bundle: true, write: false, format: 'esm', target: 'es2020', minify: true, external: ['@vue/composition-api'],
+        plugins: [{ name: 'dialog-fixture', setup(builder) {
+          builder.onResolve({ filter: /^cmtter/ }, args => ({ path: args.path, namespace: 'fixture' }))
+          builder.onLoad({ filter: /composition$/ }, () => ({ contents: "import { ref } from '@vue/composition-api'; export const useCount = () => ref(1)" }))
+          builder.onLoad({ filter: /numberFormater$/ }, () => ({ contents: "module.exports = n => '数量' + n" }))
+        } }],
+      }).then(result => process.stdout.write(result.outputFiles[0].text))
+    `], { encoding: 'utf8', timeout: 10000 })
+    const source = { entryFile: key, files: {
+      '__preview_runtime__.json': '{"vueMajor":2,"vueVersion":"^2.6.14"}',
+      [key]: `<template><button class="dialog-count" @click="increase">{{label}}</button></template>
+        <script>
+          import Vue from 'vue'
+          import CompositionApi, { defineComponent, computed, onMounted } from '@vue/composition-api'
+          import { useCount } from 'cmtter/utils/composition'
+          import format from 'cmtter/utils/numberFormater'
+          Vue.use(CompositionApi)
+          export default defineComponent({
+            setup() {
+              const count = useCount()
+              onMounted(() => count.value++)
+              return { label: computed(() => format(count.value)), increase: () => count.value++ }
+            }
+          })
+        </script>`,
+      '__preview_vendor__/cmtter.mjs': bundle,
+    }, warnings: [], defaultSlot: '' }
+    const wrapper = mount(DynamicComponentPreview, { props: { componentCode: 'DialogAdd', preview: source, attributes: [], events: [], slots: [] } })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+    const result = await runFrame('vue2-dialog-add', srcdoc, {
+      source: 'component-hub-preview-host', type: 'render', renderId: 1, sourceKey: 'dialog-add',
+      forceReload: true, preview: source, vueMajor: 2, componentProps: {}, slots: {}, events: [],
+    }, async dom => {
+      const button = dom.window.document.querySelector<HTMLButtonElement>('.dialog-count')
+      expect(button?.textContent).toBe('数量2')
+      button?.click()
+      await waitFor(() => button?.textContent === '数量3', 3000, 'Vue 2 组合式 API 响应式更新')
+    })
+    expect(result.errors).toEqual([])
+    expect(result.warnings).toEqual([])
+    expect(result.rendered).toBe(true)
+  }, 60000)
+
   it('runs Vue 2 Options API, Element UI, slots, input and updates without resetting state', async () => {
     const wrapper = mount(DynamicComponentPreview, {
       props: { componentCode: 'LegacyBox', preview: vue2Preview, attributes: [], events: [], slots: [] },
@@ -823,5 +872,94 @@ describe('preview runtimes', () => {
     // 样式缺失不该让组件整体失败
     expect(result.warnings.join('|')).not.toContain('index.scss')
     expect(result.rendered).toBe(true)
+  }, 60000)
+
+  it('continues rendering Vue 2 components that emit non-fatal template warnings like ignored text between v-if and v-else', async () => {
+    const key = 'src/components/ImageGallery/ImageGallery.vue'
+    const gallery = {
+      entryFile: key,
+      files: {
+        '__preview_runtime__.json': JSON.stringify({ vueMajor: 2 }),
+        [key]: [
+          '<template>',
+          '  <div class="image-gallery">',
+          '    <div v-if="title">{{ title }}</div>',
+          '    占位符',
+          '    <div v-else>默认空图库</div>',
+          '  </div>',
+          '</template>',
+          '<script>export default { props: { title: { type: String, default: "" } } }</script>',
+        ].join('\n'),
+      },
+      warnings: [],
+      defaultSlot: '',
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'ImageGallery', preview: gallery, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('vue2-nonfatal-warning', srcdoc, {
+      source: 'component-hub-preview-host',
+      type: 'render',
+      renderId: 1,
+      sourceKey: 'gallery-v1',
+      forceReload: true,
+      preview: gallery,
+      vueMajor: 2,
+      componentProps: { title: '' },
+      slots: {},
+      events: [],
+    })
+
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('默认空图库')
+  }, 60000)
+
+  it('provides safe Vue 2 sandbox fallbacks for $t, $route, $store and asset require', async () => {
+    const key = 'src/components/EnterpriseBanner.vue'
+    const banner = {
+      entryFile: key,
+      files: {
+        '__preview_runtime__.json': JSON.stringify({ vueMajor: 2 }),
+        [key]: [
+          '<template>',
+          '  <div class="banner">',
+          '    <span>{{ $t("banner.title") }}</span>',
+          '    <span>{{ $route.path }}</span>',
+          '    <img :src="fallbackIcon" alt="icon" />',
+          '  </div>',
+          '</template>',
+          '<script>export default { computed: { fallbackIcon() { return require("@/assets/empty.png") }, hasStore() { return Boolean(this.$store && this.$store.state) } } }</script>',
+        ].join('\n'),
+      },
+      warnings: [],
+      defaultSlot: '',
+    }
+    const wrapper = mount(DynamicComponentPreview, {
+      props: { componentCode: 'EnterpriseBanner', preview: banner, attributes: [], events: [], slots: [] },
+    })
+    const srcdoc = wrapper.find('iframe').attributes('srcdoc') ?? ''
+    wrapper.unmount()
+
+    const result = await runFrame('vue2-enterprise-globals', srcdoc, {
+      source: 'component-hub-preview-host',
+      type: 'render',
+      renderId: 1,
+      sourceKey: 'banner-v1',
+      forceReload: true,
+      preview: banner,
+      vueMajor: 2,
+      componentProps: {},
+      slots: {},
+      events: [],
+    })
+
+    expect(result.errors).toEqual([])
+    expect(result.rendered).toBe(true)
+    expect(result.text).toContain('banner.title')
+    expect(result.text).toContain('/')
   }, 60000)
 })

@@ -49,6 +49,39 @@ function frameHarness(wrapper: ReturnType<typeof mountPreview>) {
 }
 
 describe('DynamicComponentPreview', () => {
+  it('does not send unchanged Vue 2 model arrays back to the frame', async () => {
+    const wrapper = mountPreview()
+    await wrapper.setProps({ attributes: [{ name: 'files', dataType: 'array', defaultValue: '[]', description: '', optionalValues: '' }] })
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    const emitFiles = (id: number) => harness.send({
+      source: 'component-hub-preview-runtime', type: 'event', name: 'input', modelProp: 'files',
+      renderId: harness.payload(harness.postMessage.mock.calls.length - 1).renderId, value: [{ id }],
+    })
+    emitFiles(1)
+    await nextTick()
+    expect(harness.postMessage).toHaveBeenCalledTimes(2)
+    emitFiles(1)
+    await nextTick()
+    expect(harness.postMessage).toHaveBeenCalledTimes(2)
+    emitFiles(2)
+    await nextTick()
+    expect(harness.payload(2).componentProps).toEqual({ files: [{ id: 2 }] })
+    wrapper.unmount()
+  })
+
+  it('keeps a path to example code when runtime mounting fails', async () => {
+    const wrapper = mountPreview()
+    const harness = frameHarness(wrapper)
+    harness.ready()
+    harness.error(Number(harness.payload(0).renderId), 'missing corporate dependency')
+    await nextTick()
+    expect(wrapper.get('.preview-error').text()).toContain('查看维护诊断')
+    expect(wrapper.get('.preview-error details').text()).toContain('src/components/Widget.vue')
+    await wrapper.get('.preview-error button').trigger('click')
+    expect(wrapper.find('.preview-code-panel').exists()).toBe(true)
+    wrapper.unmount()
+  })
   it('keeps demo data until controls are edited, sends overrides without reloading source, and resets them', async () => {
     const wrapper = mountPreview()
     const entry = '.component-hub-preview/' + 'a'.repeat(64) + '.vue'
@@ -175,5 +208,47 @@ describe('DynamicComponentPreview', () => {
     expect(wrapper.text()).toContain('当前渲染错误')
     expect(wrapper.find('.preview-loading').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('preserves the same iframe and edited values across code and controls toggles', async () => {
+    const wrapper = mountPreview()
+    const frame = wrapper.get('iframe').element
+    await wrapper.get('.preview-control-list input').setValue('修改后')
+    await wrapper.get('[title="收起参数"]').trigger('click')
+    expect(wrapper.get('.preview-controls').isVisible()).toBe(false)
+    await wrapper.findAll('.preview-tabs button')[1]!.trigger('click')
+    expect(wrapper.get('pre').text()).toContain('修改后')
+    await wrapper.findAll('.preview-tabs button')[0]!.trigger('click')
+    await wrapper.get('[title="展开参数"]').trigger('click')
+    expect(wrapper.get('iframe').element).toBe(frame)
+    expect((wrapper.get('.preview-control-list input').element as HTMLInputElement).value).toBe('修改后')
+    wrapper.unmount()
+  })
+
+  it('copies named slots and preserves user text without creating Vue expressions', async () => {
+    const wrapper = mountPreview()
+    await wrapper.setProps({ slots: [
+      { name: 'default', fallbackContent: '<测试> & 文件' },
+      { name: 'header', fallbackContent: '{{title}}' },
+    ] })
+    await wrapper.findAll('.preview-tabs button')[1]!.trigger('click')
+    const code = wrapper.get('pre').text()
+    expect(code).toContain('&lt;测试> &amp; 文件')
+    expect(code).toContain('<template #header>')
+    expect(code).not.toContain('{{title}}')
+    wrapper.unmount()
+  })
+
+  it('exits loading and replaces a nonresponsive iframe on retry', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountPreview()
+    try {
+      const frame = wrapper.get('iframe').element
+      await vi.advanceTimersByTimeAsync(20001)
+      expect(wrapper.get('.preview-error').text()).toContain('加载超时')
+      await wrapper.get('.refresh-preview').trigger('click')
+      expect(wrapper.get('iframe').element).not.toBe(frame)
+      expect(wrapper.find('.preview-loading').exists()).toBe(true)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 })

@@ -47,6 +47,14 @@ final class PreviewBuildDiagnostics {
                 .distinct().limit(6).map(line -> line.length() > 400 ? line.substring(0, 400) + "…" : line).toList();
         return errors.isEmpty() ? summary(clean) : summary(String.join("\n", errors));
     }
+    static boolean isEngineMismatch(String output) {
+        if (output == null || output.isBlank()) return false;
+        String lower = output.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("ebadengine")
+                || lower.contains("unsupported engine")
+                || lower.contains("engine \"node\"")
+                || lower.contains("incompatible with this module");
+    }
     static boolean isTarballNotFound(String output) {
         String lower = output.toLowerCase(java.util.Locale.ROOT);
         // A registry port/path may itself contain 404, 401 or 403. Match response status,
@@ -69,7 +77,8 @@ final class PreviewBuildDiagnostics {
         if (isTarballNotFound(output)) return "依赖压缩包下载地址返回 404：可能是锁文件 resolved 地址已失效，也可能是当前内网源缺包、版本未同步或权限以 404 隐藏。"
                 + "请用同一内网源查询对应包版本的 dist.tarball 并验证下载；若重新解析仍 404，需要仓库管理员补齐该版本或修复网关，不能靠关闭冻结校验解决。";
         if (lower.contains("e404") || lower.contains("404 not found") || lower.contains("not found")) return "检查内网源中的包名、版本、scope 源配置及访问权限。";
-        if (lower.contains("enotfound") || lower.contains("eai_again") || lower.contains("etimedout") || lower.contains("certificate")) return "检查内网源、DNS、证书及锁文件 resolved 地址；registry 不会自动改写外网下载地址。";
+        if (lower.contains("enotfound") || lower.contains("eai_again") || lower.contains("etimedout") || lower.contains("certificate")) return "检查日志中实际下载地址的 DNS、网络和证书，以及配置的内网源是否可达。"
+                + "Yarn 1 非严格模式会对齐标准 npm 锁定地址；Git、自定义或带认证参数的下载地址仍需在源仓库修正。";
         if (lower.contains("eperm") || lower.contains("eacces")) return "检查构建账号对工作目录和 cache-directory 的写权限，以及文件占用。";
         if (lower.contains("ebadengine") || lower.contains("unsupported engine")) return "Node.js 或包管理器版本不满足仓库 engines 要求，请更新隔离构建工具链。";
         if (lower.contains("unknown option") || lower.contains("unsupported option")) return "当前包管理器版本不匹配仓库声明，或自定义命令参数不适用；请按 packageManager 安装工具链并清空 install-command。";

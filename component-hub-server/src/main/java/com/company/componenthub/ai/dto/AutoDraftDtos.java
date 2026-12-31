@@ -31,6 +31,10 @@ public final class AutoDraftDtos {
     public record SettingRequest(Boolean enabled) {
     }
 
+    /** 与定时开关分开提交，避免两个管理员互相覆盖设置。 */
+    public record OverwriteRequest(String overwrite) {
+    }
+
     /**
      * description : 手动触发扫描结果
      *

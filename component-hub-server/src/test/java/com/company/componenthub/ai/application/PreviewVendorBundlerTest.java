@@ -240,6 +240,64 @@ class PreviewVendorBundlerTest {
     }
 
     @Test
+    void bundlesVue2DialogWithDualLocksScssAndManySubpathsOffline(@TempDir Path root) throws IOException {
+        Path tools = Path.of("config/preview-style-tools").toAbsolutePath().normalize();
+        assumeTrue(Files.isDirectory(tools.resolve("node_modules/sass")) && Files.isRegularFile(tools.resolve(shimName())));
+        var config = properties();
+        config.setStyleToolDirectory(tools.toString());
+        config.setInstallDependencies(true);
+        config.setStrictLockfile(false);
+        config.setMaxSpecifiers(2);
+        config.setCacheDirectory(root.resolve("npm-cache").toString());
+        Files.writeString(root.resolve("package.json"), """
+                {"name":"dialog-preview","version":"1.0.0","dependencies":{
+                "vue":"file:./packages/vue","cmtter":"file:./packages/cmtter","moment":"file:./packages/moment"}}
+                """);
+        Files.writeString(root.resolve(".npmrc"), "offline=true\ninstall-links=true\n");
+        Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1\n");
+        Files.writeString(root.resolve("package-lock.json"), "{}");
+        for (String name : List.of("vue", "cmtter", "moment")) {
+            Path pkg = Files.createDirectories(root.resolve("packages").resolve(name));
+            Files.writeString(pkg.resolve("package.json"), "{\"name\":\"" + name + "\",\"version\":\"2.6.14\"}");
+            Files.writeString(pkg.resolve("index.js"), "export default 'local-" + name + "'");
+        }
+        StringBuilder source = new StringBuilder("<template><div>Dialog</div></template><script>\n"
+                + "import { ref } from '@vue/composition-api'\nimport moment from 'moment'\nimport ui from 'cmtter'\n");
+        Path utils = Files.createDirectories(root.resolve("packages/cmtter/utils"));
+        for (int i = 0; i < 12; i++) {
+            Files.writeString(utils.resolve("entry" + i + ".js"),
+                    "import { ref } from '@vue/composition-api'; export const value = ref(" + i + ");");
+            source.append("import helper").append(i).append(" from 'cmtter/utils/entry").append(i).append("'\n");
+        }
+        source.append("export default {}</script><style lang=\"scss\">$brand: #123456;.dialog{color:$brand}</style>");
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/Widget.vue"), source);
+        var result = bundler(config, new ProcessPreviewCommandRunner(config)).enrich(
+                preview(Map.of("src/Widget.vue", source.toString())), root);
+        assertThat(result.warnings()).allMatch(note -> note.contains("非冻结"));
+        assertThat(result.files().get("src/Widget.vue")).doesNotContain("$brand").contains("#123456");
+        assertThat(result.files()).containsKeys(PreviewVendorBundler.vendorKey("cmtter"), PreviewVendorBundler.vendorKey("moment"))
+                .doesNotContainKey(PreviewVendorBundler.vendorKey("@vue/composition-api"));
+        assertThat(result.files().keySet().stream().filter(key -> key.startsWith("__preview_vendor__/"))).hasSize(2);
+        assertThat(result.files().get(PreviewVendorBundler.vendorKey("cmtter")))
+                .contains("@vue/composition-api", "__componentHubPreviewEntries", "cmtter/utils/entry11");
+        assertThat(Files.readString(root.resolve("yarn.lock"))).isEqualTo("# yarn lockfile v1\n");
+        assertThat(Files.readString(root.resolve("package-lock.json"))).isEqualTo("{}");
+    }
+
+    @Test
+    void doesNotSubstituteCompositionApiInVue3(@TempDir Path root) throws IOException {
+        prepareRepository(root, shimName());
+        Files.writeString(root.resolve("package.json"), "{\"dependencies\":{\"vue\":\"^3.5.1\"}}");
+        var result = bundler(properties(), (command, work, stdin, stdout, stderr, timeout) -> {
+            assertThat(command).doesNotContain("--external:@vue/composition-api");
+            writeBundle(command, "export const ref = 1");
+            return 0;
+        }).enrich(preview(Map.of("src/Widget.vue", "<script>import { ref } from '@vue/composition-api'</script>")), root);
+        assertThat(result.files()).containsKey(PreviewVendorBundler.vendorKey("@vue/composition-api"));
+    }
+
+    @Test
     void stopsAtConfiguredSpecifierCount(@TempDir Path root) throws IOException {
         prepareRepository(root, shimName());
         PreviewCommandRunner runner = (command, work, stdin, stdout, stderr, timeout) -> {

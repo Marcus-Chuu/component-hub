@@ -16,6 +16,8 @@ public interface AuthMapper {
      * @return 用户持久化数据；不存在时返回空
      */
     Optional<UserRow> findUser(@Param("employeeNo") String employeeNo);
+    Optional<UserRow> findUserById(@Param("userId") Long userId);
+    int changePassword(@Param("userId") Long userId, @Param("version") long version, @Param("hash") String hash);
 
     /**
      * description : 查询指定用户拥有的全部角色编码
@@ -83,8 +85,18 @@ public interface AuthMapper {
      * @param status 用户状态
      */
     record UserRow(Long id, String employeeNo, String name, String passwordHash, Long deptId,
-                   String departmentName, String status, long versionLock) {
+                   String departmentName, String status, long versionLock, boolean passwordChangeRequired) {
+        @org.apache.ibatis.annotations.AutomapConstructor
+        public UserRow { }
+        public UserRow(Long id, String employeeNo, String name, String passwordHash, Long deptId,
+                       String departmentName, String status, long versionLock) {
+            this(id, employeeNo, name, passwordHash, deptId, departmentName, status, versionLock, false);
+        }
     }
 
-    record SessionRow(Long id, String status, long versionLock) { }
+    record SessionRow(Long id, String status, long versionLock, boolean passwordChangeRequired) {
+        @org.apache.ibatis.annotations.AutomapConstructor
+        public SessionRow { }
+        public SessionRow(Long id, String status, long versionLock) { this(id, status, versionLock, false); }
+    }
 }

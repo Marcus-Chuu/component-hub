@@ -26,10 +26,20 @@ public class PreviewDependencyInstaller {
             "pnpm-lock.yaml", "yarn.lock", "pnpm-workspace.yaml", ".npmrc", ".yarnrc.yml", ".yarnrc");
     private final PreviewBundleProperties properties;
     private final PreviewCommandRunner runner;
+    private record Failure(long until, List<String> notes) {}
+    private final java.util.Map<String, Failure> failures = new java.util.LinkedHashMap<>();
+    private final long cacheNanos;
+
     public PreviewDependencyInstaller(PreviewBundleProperties properties, PreviewCommandRunner runner) {
+        this(properties, runner, 0);
+    }
+    PreviewDependencyInstaller(PreviewBundleProperties properties, PreviewCommandRunner runner, int minutes) {
+        cacheNanos = java.time.Duration.ofMinutes(minutes).toNanos();
         this.properties = properties;
         this.runner = runner;
     }
+    synchronized void clearFailures() { failures.clear(); }
+
     public synchronized List<String> ensure(Path workTree) {
         return ensure(workTree, null);
     }
@@ -50,8 +60,17 @@ public class PreviewDependencyInstaller {
                 return List.of("node_modules 链接指向仓库外部，禁止修改共享依赖目录。");
             }
             if (Files.isDirectory(marker.getParent()) && signature.equals(readMarker(marker))) return List.of();
+            String key = workTree.toRealPath() + ":" + signature;
+            failures.values().removeIf(failure -> failure.until() - System.nanoTime() <= 0);
+            Failure previous = failures.get(key);
+            if (previous != null) return previous.notes();
             Files.deleteIfExists(marker);
-            return install(workTree, marker, command, runtime);
+            List<String> result = install(workTree, marker, command, runtime);
+            if (!result.isEmpty() && cacheNanos > 0 && !Thread.currentThread().isInterrupted()) {
+                if (failures.size() >= 256) failures.remove(failures.keySet().iterator().next());
+                failures.put(key, new Failure(System.nanoTime() + cacheNanos, result));
+            }
+            return result;
         } catch (IOException | IllegalArgumentException exception) {
             return List.of("仓库依赖安装配置错误：" + PreviewBuildDiagnostics.redact(exception.getMessage()));
         }
@@ -71,6 +90,14 @@ public class PreviewDependencyInstaller {
             PreviewInstallInputsSnapshot snapshot = properties.isStrictLockfile() ? null : PreviewInstallInputsSnapshot.capture(workTree, workspace);
             int exit;
             try {
+                if (snapshot != null) {
+                    int aligned = PreviewYarnLockRegistry.align(workTree, command);
+                    if (aligned > 0) {
+                        String note = "已临时对齐 Yarn 锁文件中 " + aligned + " 处 npm 下载地址到显式配置源，保留版本与校验值；安装后恢复原文件。";
+                        Files.writeString(workspace.resolve("registry-alignment.log"), note + "\n");
+                        log.info("{} 仓库={}", note, workTree);
+                    }
+                }
                 exit = runner.run(command, workTree, stdin, stdout, stderr, properties.getInstallTimeout(), runtime);
                 String firstOutput = PreviewBuildDiagnostics.read(stderr) + "\n" + PreviewBuildDiagnostics.read(stdout);
                 List<String> retry = exit == 0 ? List.of() : PreviewInstallPlan.retryWithoutClassicYarnLock(command, properties.isStrictLockfile(), firstOutput);
@@ -87,6 +114,23 @@ public class PreviewDependencyInstaller {
                     } finally {
                         Files.writeString(stdout, "已针对锁定压缩包 404 使用同一配置源重新解析一次；首次日志：" + firstLog + "\n" + PreviewBuildDiagnostics.read(retryOut));
                         Files.writeString(stderr, PreviewBuildDiagnostics.read(retryErr));
+                    }
+                }
+                String currentOutput = PreviewBuildDiagnostics.read(stderr) + "\n" + PreviewBuildDiagnostics.read(stdout);
+                List<String> prodRetry = exit == 0 ? List.of()
+                        : PreviewInstallPlan.retryProductionOnly(command, properties.isStrictLockfile(), runtime, currentOutput);
+                if (!prodRetry.isEmpty()) {
+                    Path previousLog = PreviewBuildDiagnostics.persist(properties, workTree, "install-full", command, "exit=" + exit,
+                            PreviewBuildDiagnostics.read(stdout), PreviewBuildDiagnostics.read(stderr));
+                    log.warn("仓库依赖安装触发 Node/引擎兼容性校验失败，预览兼容模式将跳过 devDependencies 仅安装运行依赖；首次日志：{}", previousLog);
+                    Path prodOut = workspace.resolve("prod-retry.log");
+                    Path prodErr = workspace.resolve("prod-retry.err");
+                    command = prodRetry;
+                    try {
+                        exit = runner.run(command, workTree, stdin, prodOut, prodErr, properties.getInstallTimeout(), runtime);
+                    } finally {
+                        Files.writeString(stdout, "已针对引擎约束跳过 devDependencies 仅安装运行依赖；首次日志：" + previousLog + "\n" + PreviewBuildDiagnostics.read(prodOut));
+                        Files.writeString(stderr, PreviewBuildDiagnostics.read(prodErr));
                     }
                 }
             } finally {
@@ -121,7 +165,8 @@ public class PreviewDependencyInstaller {
             if (workspace != null) {
                 try {
                     Path file = PreviewBuildDiagnostics.persist(properties, workTree, "install", runtime == null ? command : runtime.command(command), status,
-                            PreviewBuildDiagnostics.read(workspace.resolve("install.log")), PreviewBuildDiagnostics.read(workspace.resolve("install.err")));
+                            PreviewBuildDiagnostics.read(workspace.resolve("registry-alignment.log")) + PreviewBuildDiagnostics.read(workspace.resolve("install.log")),
+                            PreviewBuildDiagnostics.read(workspace.resolve("install.err")));
                     log.info("组件仓库安装日志：{}", file);
                     if (!result.isEmpty()) result = List.of(result.getFirst() + "；安装日志：" + file);
                     if (!preserveWorkspace) deleteQuietly(workspace);
@@ -154,7 +199,7 @@ public class PreviewDependencyInstaller {
             }
         });
         files.sort(Path::compareTo);
-        StringBuilder input = new StringBuilder("preview-install-v2\n" + command + "\n" + properties.isStrictLockfile()
+        StringBuilder input = new StringBuilder("preview-install-v3\n" + command + "\n" + properties.isStrictLockfile()
                 + "\n" + properties.getRegistry() + "\n" + properties.getCacheDirectory() + "\n" + properties.getNpmUserconfig());
         if (runtime != null) input.append('\n').append(runtime.fingerprint());
         if (!properties.getNpmUserconfig().isBlank()) input.append('\n').append(hash(Files.readAllBytes(Path.of(properties.getNpmUserconfig()))));

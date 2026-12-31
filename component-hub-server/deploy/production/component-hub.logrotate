@@ -1,0 +1,13 @@
+# console.log captures JVM/Logback startup failures as well as console output.
+# application.log and error.log are rotated by Logback itself.
+/home/logs/component-hub/console.log {
+    daily
+    maxsize 100M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su component-hub component-hub
+}

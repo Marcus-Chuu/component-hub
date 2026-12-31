@@ -39,14 +39,59 @@ function createRuntimeAdapter() {
   const plugin = vue2 ? (window as any).ELEMENT : (window as any).ElementPlus
   const loader = (window as any)[vue2 ? 'vue2-sfc-loader' : 'vue3-sfc-loader']
   if (vue2 && plugin) Vue.use(plugin)
-  const moduleCache = vue2 ? { vue: Vue, 'element-ui': plugin } : { vue: Vue, 'element-plus': plugin }
+  // Vue 2.7 的内置组合式 API 与组件共用同一个响应式系统。旧项目仍使用插件的导入名。
+  const moduleCache: Record<string, any> = vue2 ? { vue: Vue, 'element-ui': plugin } : { vue: Vue, 'element-plus': plugin }
+  if (vue2 && typeof Vue.defineComponent === 'function' && typeof Vue.ref === 'function') {
+    const composition = { ...Vue, __esModule: true, default: {
+      install(target: any) {
+        if (target !== Vue) throw new Error('组合式 API 必须使用预览沙箱内的 Vue 实例')
+        // Vue 2.7 已内置 setup，无需再注册 Vue 2.6 插件的全局 mixin。
+      },
+    } }
+    moduleCache['@vue/composition-api'] = composition
+  }
+  const installSafeGlobals = (target: any) => {
+    if (!target) return
+    if (!('$t' in target)) target.$t = (key: any) => String(key ?? '')
+    if (!('$tc' in target)) target.$tc = (key: any) => String(key ?? '')
+    if (!('$route' in target)) target.$route = { path: '/', fullPath: '/', name: 'preview', query: {}, params: {}, meta: {}, hash: '' }
+    if (!('$router' in target)) target.$router = {
+      push: () => Promise.resolve(),
+      replace: () => Promise.resolve(),
+      go: () => {},
+      back: () => {},
+      resolve: (loc: any) => ({ href: typeof loc === 'string' ? loc : '#' }),
+    }
+    if (!('$store' in target)) target.$store = {
+      state: new Proxy({}, { get: (_obj, prop) => (prop === '__v_isRef' || prop === 'then' ? undefined : {}) }),
+      getters: {},
+      commit: () => {},
+      dispatch: () => Promise.resolve(),
+    }
+    if (!('$bus' in target)) target.$bus = { $on: () => {}, $off: () => {}, $emit: () => {}, on: () => {}, off: () => {}, emit: () => {} }
+  }
+  if (vue2 && Vue?.prototype) installSafeGlobals(Vue.prototype)
+  if (typeof (window as any).require !== 'function') {
+    (window as any).require = (specifier: any) => {
+      const clean = String(specifier || '').split('?')[0]!.split('#')[0]!.toLowerCase()
+      if (/\.(png|jpe?g|gif|svg|webp|ico|bmp|avif|woff2?|ttf|eot|otf|css|scss|less|sass)$/.test(clean)) return ''
+      throw new Error('沙箱不支持动态 require：' + String(specifier || ''))
+    }
+  }
   return {
     Vue, vue2, moduleCache,
     loader,
-    async handleModule(type: string, getContentData: (binary: boolean) => Promise<string>, _path: string, options: any) {
+    async handleModule(type: string, getContentData: (binary: boolean) => Promise<string>, path: string, options: any) {
       if (type !== '.preview-vendor') return undefined
       const artifact = await getContentData(false)
-      const namespace = await loader.loadModule(artifact, options)
+      const bundle = await loader.loadModule(artifact, options)
+      // 同一包的多个入口共用一份构建产物，旧的独立入口仍按原协议加载。
+      const entries = bundle?.__componentHubPreviewEntries
+      const request = String(path).split(/[?#]/)[0]!.replace(/^\//, '')
+      if (entries && !Object.prototype.hasOwnProperty.call(entries, request)) {
+        throw new Error('依赖构建产物缺少入口：' + request + '，请重新解析该组件')
+      }
+      const namespace = entries ? entries[request] : bundle
       if (!namespace) throw new Error('依赖构建产物没有导出模块：' + artifact)
       const module = Object.create(null)
       const addExports = (actual: any) => {
@@ -62,6 +107,7 @@ function createRuntimeAdapter() {
       addExports(namespace)
       addExports(namespace.__componentHubPreviewExports)
       addExports(namespace.default) // Backward compatibility with old bundles.
+      if (entries && namespace.default === undefined) module.default = namespace
       Object.defineProperty(module, '__esModule', { value: true })
       return module
     },
@@ -94,6 +140,7 @@ function createRuntimeAdapter() {
       }
       const app = Vue.createApp(component)
       if (plugin) app.use(plugin)
+      installSafeGlobals(app.config?.globalProperties)
       Object.entries(components).forEach(([name, value]) => app.component(name, value))
       return app
     },

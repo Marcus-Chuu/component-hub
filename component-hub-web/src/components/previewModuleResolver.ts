@@ -41,6 +41,12 @@ const previewIsCodeFile = (key: string) => PREVIEW_CODE_EXTENSIONS
 /** 带源码扩展名的文件声明；样式与静态资源不在此列，它们缺失时按空模块降级 */
 const PREVIEW_SOURCE_EXTENSIONS = ['.vue', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']
 
+/** 判断请求是否明确带源码扩展名 */
+const previewHasSourceExtension = (value: string) => {
+  const clean = String(value || '').toLowerCase()
+  return PREVIEW_SOURCE_EXTENSIONS.some((extension) => clean.endsWith(extension))
+}
+
 /**
  * 判断声明是否为不带目录的裸源码文件名。
  * 示例注入在沙箱根目录（example-1.vue），loader 会把它内部的 ./HubButton.vue
@@ -49,7 +55,7 @@ const PREVIEW_SOURCE_EXTENSIONS = ['.vue', '.ts', '.tsx', '.js', '.jsx', '.mjs',
 const previewIsBareSourceRequest = (value: string) => {
   const clean = String(value || '')
   if (!clean || clean.indexOf('/') >= 0) return false
-  return PREVIEW_SOURCE_EXTENSIONS.some((extension) => clean.toLowerCase().endsWith(extension))
+  return previewHasSourceExtension(clean)
 }
 
 /** 判断是否是可以直接注入 iframe 的原生样式 */
@@ -196,8 +202,33 @@ const previewMatchSuffix = (files: Record<string, string>, tail: string) => {
   return null
 }
 
+/** 提取当前组件入口的名称别名，用于把示例中的简化引用映射回真实组件入口 */
+const previewTargetAliasMatched = (clean: string, targetHint?: { componentEntry?: string; componentCode?: string }) => {
+  if (!targetHint || !targetHint.componentEntry) return false
+  const entry = previewNormalizeRequest(targetHint.componentEntry)
+  const entryParts = entry.split('/').filter(Boolean)
+  const lastPart = entryParts[entryParts.length - 1] || ''
+  const entryStem = lastPart.replace(/\.[^.]+$/, '')
+  const folderName = entryStem.toLowerCase() === 'index' && entryParts.length >= 2
+    ? entryParts[entryParts.length - 2]!
+    : entryStem
+  const aliases = [targetHint.componentCode, folderName, entryStem]
+    .map((item) => previewPlainText(String(item || '')))
+    .filter(Boolean)
+  if (!aliases.length) return false
+  const stripped = clean
+    .replace(/\/index\.[^/.]+$/i, '')
+    .replace(/\.[^/.]+$/i, '')
+  const reqTail = previewPlainText(stripped.split('/').pop() || '')
+  return Boolean(reqTail) && aliases.indexOf(reqTail) >= 0
+}
+
 /** 在预览包内查找依赖对应的文件 */
-const previewFindKey = (files: Record<string, string>, request: string) => {
+const previewFindKey = (
+  files: Record<string, string>,
+  request: string,
+  targetHint?: { componentEntry?: string; componentCode?: string }
+) => {
   const clean = previewNormalizeRequest(request)
   if (!clean) return null
   const candidates: string[] = []
@@ -214,16 +245,29 @@ const previewFindKey = (files: Record<string, string>, request: string) => {
       if (Object.prototype.hasOwnProperty.call(files, variant)) return variant
     }
   }
-  // 裸源码文件名来自示例的相对导入：按包内唯一同名文件补齐，绝不匹配包外文件
-  if (previewIsBareSourceRequest(clean)) {
-    const bare = previewMatchSuffix(files, clean)
-    if (bare) return bare
+  // 示例可能写作 ./HubButton.vue 或 ./components/HubButton/index.vue，按包内唯一尾部匹配补齐
+  if (previewIsBareSourceRequest(clean) || (clean.indexOf('/') >= 0 && previewHasSourceExtension(clean))) {
+    const suffixMatch = previewMatchSuffix(files, clean)
+    if (suffixMatch) return suffixMatch
   }
   if (clean.startsWith('@') || clean.startsWith('~')) {
     const segments = clean.split('/')
     for (let start = 0; start < segments.length; start++) {
       const match = previewMatchSuffix(files, segments.slice(start).join('/'))
       if (match) return match
+    }
+  }
+  const pkgName = previewPackageName(clean)
+  if (clean.indexOf('/') >= 0 && PREVIEW_VENDOR_MODULES.indexOf(pkgName) < 0 && !previewFindVendorFile(files, clean)) {
+    const relativePathMatch = previewMatchSuffix(files, clean)
+    if (relativePathMatch) return relativePathMatch
+  }
+  if (targetHint && targetHint.componentEntry && Object.prototype.hasOwnProperty.call(files, targetHint.componentEntry)) {
+    const canFallbackToEntry = previewHasSourceExtension(clean)
+      || clean.indexOf('/') >= 0
+      || (targetHint.componentCode && previewPlainText(clean) === previewPlainText(targetHint.componentCode))
+    if (canFallbackToEntry && PREVIEW_VENDOR_MODULES.indexOf(pkgName) < 0 && previewTargetAliasMatched(clean, targetHint)) {
+      return targetHint.componentEntry
     }
   }
   return null
@@ -262,6 +306,25 @@ const previewStripTypeAssertions = (expression: string) => {
   }
   return out
 }
+
+/**
+ * 清理 Vue 2 模板中紧邻 v-if 与 v-else(-if) 之间的纯文本占位符。
+ * vue-template-compiler 会对这类文本报 "will be ignored" 并令 vue2-sfc-loader 退化为空 render 函数导致白屏。
+ */
+const previewCleanIfElseText = (source: string) => String(source || '').replace(
+  /(<template\b[^>]*>)([\s\S]*)(<\/template>)/i,
+  (_all: string, open: string, body: string, close: string) => {
+    const cleaned = body.replace(
+      /(<\/[a-zA-Z][\w:-]*\s*>|\/>)((?:<!--[\s\S]*?-->|[^<>])*?)(<[a-zA-Z][\w:-]*\b[^>]*\bv-else(?:-if)?(?=[\s=>/]))/g,
+      (match: string, prevEnd: string, between: string, nextOpen: string) => {
+        const plain = between.replace(/<!--[\s\S]*?-->/g, '')
+        if (!plain.trim()) return match
+        return prevEnd + '\n' + nextOpen
+      },
+    )
+    return open + cleaned + close
+  },
+)
 
 /**
  * 去掉模板表达式里的 TS 类型断言。
@@ -351,13 +414,18 @@ const previewFindVendorFile = (files: Record<string, string>, specifier: string)
 const PREVIEW_SYNTHETIC_TYPE = '.mjs'
 
 /** 解析沙箱内的单个依赖声明，返回沙箱编译器可消费的模块（type + 源码） */
-const previewResolveModule = (files: Record<string, string>, request: string, notes: string[]) => {
+const previewResolveModule = (
+  files: Record<string, string>,
+  request: string,
+  notes: string[],
+  targetHint?: { componentEntry?: string; componentCode?: string }
+) => {
   const raw = String(request || '')
   const clean = previewNormalizeRequest(raw)
   if (!clean) throw new Error('无法解析的依赖声明：' + raw)
   if (previewIsPreprocessorName(clean)) throw new Error('浏览器不能执行 ' + clean + ' 预处理器，请在服务端预编译样式后重新解析组件')
   if (previewIsAssetRequest(raw)) return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
-  const key = previewFindKey(files, raw)
+  const key = previewFindKey(files, raw, targetHint)
   if (key) {
     const source = String(files[key] == null ? '' : files[key])
     if (previewIsPlainStyle(key)) {
@@ -376,9 +444,9 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
     }
     if (previewIsCodeFile(key)) {
       const code = previewInlineTypeImports(source, key, files)
-      // 模板表达式里的 TS 断言会让沙箱模板编译器直接语法报错
+      // 模板表达式里的 TS 断言与 v-if/v-else 间杂散文本会让沙箱模板编译器报错或退化为空渲染
       return previewModule(previewModuleType(key), key.toLowerCase().endsWith('.vue')
-        ? previewStripTemplateTypeAssertions(previewPrepareSfcStyles(code, key, files, notes)) : code)
+        ? previewCleanIfElseText(previewStripTemplateTypeAssertions(previewPrepareSfcStyles(code, key, files, notes))) : code)
     }
     return previewModule(PREVIEW_SYNTHETIC_TYPE, 'export default "";')
   }
@@ -404,8 +472,8 @@ const previewResolveModule = (files: Record<string, string>, request: string, no
   const name = previewPackageName(clean)
   if ((name === 'element-plus' || name === 'element-ui') && clean.endsWith('.css')) return previewModule(PREVIEW_SYNTHETIC_TYPE, '')
   if (PREVIEW_VENDOR_MODULES.indexOf(name) >= 0) throw new Error('预置运行时模块未加载或子模块不受支持：' + clean + '；请检查 Vue 主版本和 preview-vendor 资源是否完整')
-  // 裸源码文件名是仓库内关联文件，缺失时要说清是预览包不全，而不是沙箱没预置企业依赖
-  if (previewIsBareSourceRequest(clean)) {
+  // 源码路径未命中且非外部打包依赖时，明确提示关联文件缺失而非外部依赖 404
+  if (previewIsBareSourceRequest(clean) || previewHasSourceExtension(clean)) {
     throw new Error('预览包中没有唯一匹配的关联文件：' + clean + '；请使用明确的相对路径并重新解析组件')
   }
   previewNote(notes, name + '（运行依赖未安装或未打包，不能使用空实现替代真实模块）')

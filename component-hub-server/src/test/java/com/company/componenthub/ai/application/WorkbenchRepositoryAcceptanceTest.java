@@ -1,6 +1,7 @@
 package com.company.componenthub.ai.application;
 
 import org.eclipse.jgit.api.Git;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -16,13 +17,20 @@ import java.nio.file.attribute.BasicFileAttributes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** 新的可运行前端示例仓库验收，不访问数据库或模型。 */
+/** 可选的本地示例仓库验收；交付目录不携带 test-data 时跳过，不访问数据库或模型。 */
 class WorkbenchRepositoryAcceptanceTest {
     private static final Path TEMPLATE = Path.of("..", "test-data", "examples", "workbench").toAbsolutePath().normalize();
     private static final Path LOCAL = Path.of("..", "test-data", "repositories", "workbench").toAbsolutePath().normalize();
     private static final Path ROOT = Files.isRegularFile(LOCAL.resolve("package.json")) ? LOCAL : TEMPLATE;
     private static final List<String> COMPONENTS = List.of(
             "HubButton", "StatusTag", "MetricCard", "FilterBar", "UserTable", "UserForm", "DashboardPanel", "AuditSummary");
+
+    /** 在读取任何组件或克隆模板前检查外置夹具，避免独立后端工程打包依赖本机测试资料。 */
+    @BeforeEach
+    void requiresOptionalWorkbenchRepository() {
+        assumeTrue(Files.isRegularFile(ROOT.resolve("package.json")),
+                "未提供可选 Workbench 示例仓库；本组本地验收需 test-data/examples/workbench 或 test-data/repositories/workbench");
+    }
 
     @Test
     void uploadCanUniquelyLocateAllEightComponents() throws Exception {
@@ -83,18 +91,18 @@ class WorkbenchRepositoryAcceptanceTest {
             // 主工程交付的是普通源码模板；CI 中临时初始化，避免依赖未交付的嵌套 Git 元数据。
             source = temp.resolve("source");
             Path finalSource = source;
-            Files.walkFileTree(TEMPLATE, new SimpleFileVisitor<>() {
+            Files.walkFileTree(ROOT, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attributes) throws IOException {
-                    if (!path.equals(TEMPLATE) && List.of(".git", "node_modules", "dist", "coverage").contains(path.getFileName().toString())) {
+                    if (!path.equals(ROOT) && List.of(".git", "node_modules", "dist", "coverage").contains(path.getFileName().toString())) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
-                    Files.createDirectories(finalSource.resolve(TEMPLATE.relativize(path)));
+                    Files.createDirectories(finalSource.resolve(ROOT.relativize(path)));
                     return FileVisitResult.CONTINUE;
                 }
                 @Override
                 public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) throws IOException {
-                    Files.copy(path, finalSource.resolve(TEMPLATE.relativize(path)));
+                    Files.copy(path, finalSource.resolve(ROOT.relativize(path)));
                     return FileVisitResult.CONTINUE;
                 }
             });

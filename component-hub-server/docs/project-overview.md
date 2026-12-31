@@ -19,7 +19,7 @@ ComponentHub/
 │  ├─ README.md                    后端与文档入口
 │  ├─ docs/                        项目总览、需求、设计、预览与测试说明
 │  ├─ deploy/production/           正式部署配置与初始化脚本
-│  ├─ db/oracle/ddl/               结构与升级 SQL
+│  ├─ db/oracle/                   清理、建表、初始化及自动扫描草稿清理 SQL
 │  ├─ config/                      无密钥部署模板、样式工具链清单
 │  └─ src/                         后端代码与自动化测试代码
 ├─ component-hub-web/              前端代码和最终 dist
@@ -44,15 +44,15 @@ D:\Oracle\product\26ai\Oracle-Local-Installation.md
 本地空测试库按顺序执行以下脚本。
 
 ```sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl/schema.sql
-@D:/Codex/ComponentHub/test-data/sql/seed-data.sql
+@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl.sql
+@D:/Codex/ComponentHub/component-hub-server/db/oracle/dml_test.sql
 ```
 
-正式环境使用 `component-hub-server/deploy/production/` 中的正式账号初始化和核对脚本，执行流程见 [生产部署文档](../deploy/production/README.md)。历史版本的结构升级以当前 `db/oracle/ddl/` 中实际存在的脚本为准。
+正式环境执行 `db/oracle/ddl.sql` 与 `db/oracle/dml_prod.sql`，管理员资料由内网部署人员填写，执行流程见 [生产部署文档](../deploy/production/README.md)。需要清除全部旧数据并重建时先执行 `db/oracle/rollback.sql`。
 
 ## 自动草稿定时任务
 
-**开关在管理端页面「系统配置 → 自动扫描」上，运行时可切换，改完即时生效**；配置项只作为配置行不存在时的初始值：
+管理员在「系统配置 → 自动扫描」分别设置定时开关和覆盖策略。数据库尚未设置时使用以下部署配置。
 
 ```yaml
 component-hub:
@@ -60,7 +60,7 @@ component-hub:
     auto-draft:
       enabled: false        # 仅作为 AUTO_DRAFT_SETTING 初始值，之后以数据库为准
       cron: "0 0 3 * * *"   # 调度周期，改这里需要重启后端
-      overwrite: SKIP       # SKIP=同名组件跳过；OVERWRITE=覆盖
+      overwrite: SKIP       # SKIP 跳过已有编码，OVERWRITE 更新符合条件的自动草稿
       max-components: 20    # 每个仓库单轮最多处理的组件入口数
       max-scan-results: 200 # 每个仓库单轮最多收集的候选文件数（上限 500）
       system-user-id: 0     # 落库与审计使用的系统用户
@@ -74,24 +74,21 @@ component-hub:
 草稿的**分类与版本号**自动填充规则：
 
 - **分类**：把数据库里启用状态的分类清单作为闭集写进提示词，模型只能从中返回 `categoryName`，落库前再按仓库所属部门与组件类型解析成 `category_id`；AI 解析（手动导入）的草稿同样带这个字段，编辑页会按同名分类自动选中。模型没给或匹配不到时留空，由维护者选择。
-- **版本号**：新建组件沿用模型给出的版本（缺省 `v0.1.0`）；`overwrite=OVERWRITE` 覆盖已有组件时，取库里该编码的现有版本并给最后一段数字 +1（`v1.0.0` → `v1.0.1`）。注意组件在库里是**一行**，发布不会新建行，所以 `SKIP` 策略下不会产生新版本。
-- **组件编码以仓库目录名为准**：模型偶尔会把某个入口命名成另一个组件的编码，在 `OVERWRITE` 策略下会把内容写进别的组件；扫描会把编码纠正回入口目录名（`src/components/UserTable/index.vue` → `UserTable`）并在后端日志留一行告警。AI 解析（手动导入）不受此约束，仍由模型命名。
+- 新草稿默认版本为 `v0.1.0`。开启覆盖后，已有自动草稿版本号的最后一段数字递增，例如 `v1.0.0` 更新为 `v1.0.1`。
+- 预查和生成时按扫描入口名称统一编码，避免草稿生成阶段误用被依赖组件的编码。编码比较忽略大小写。
 
-已存在同名组件按 `overwrite` 策略处理，同一提交号处理成功后会增量跳过。自动扫描的开关、周期、覆盖策略与上限都写在 `application.yml` 的 `component-hub.ai.auto-draft` 下（开关的运行时状态在数据库，页面上切换）。
+每轮开始时从 `AUTO_DRAFT_SETTING.OVERWRITE_POLICY` 读取一次策略，空值回退到 `component-hub.ai.auto-draft.overwrite`，默认 `SKIP`。开启 `OVERWRITE` 后，仅允许覆盖同系统、同编码、未删除、从未发布的自动草稿。维护人须为“系统自动生成”，创建人和最后更新人均须为扫描专用账号。该账号默认 ID 为 0，应与人工账号分开。保存使用乐观锁，防止覆盖并发编辑。
 
-手动触发与定时任务的差异：
-
-- **「立即扫描一次」（手动触发）忽略提交号强制重扫**，人点了按钮就一定会有结果，日志里必然新增一行；同名组件已存在（`SKIP` 策略）时不会再调用模型生成注定被丢弃的草稿；
-- **定时任务按提交号增量**，仓库自上次成功扫描后没有新提交则整体跳过（只在后端日志留一行记录）；
-- 自动扫描产出的是 **草稿**，需要在分类管理里打开组件并发布后才会出现在组件文档页。
+- 手动「立即扫描一次」忽略提交号，仍遵守覆盖策略。已有且不可更新的组件不占用草稿生成名额。
+- 定时任务按仓库检查最近一次非跳过结果。成功且提交号不变时写入 `SKIPPED`，上次失败则重试。
+- 仓库按顺序单独处理。仓库失败会记录 `FAILED`，继续后续仓库。执行记录写入失败时请在服务日志中搜索“自动扫描日志写入失败”。
+- 自动扫描产出的是 **草稿**，需要在「待发布草稿」中打开组件并发布后才会出现在组件文档页。
 
 ## 删除组件
 
 组件录入/编辑页底部（仅已保存过的组件）提供 **删除组件**：二次确认后执行逻辑删除（`DELETED=1`），前台文档、后台列表与"待发布草稿"都不再展示，子表（属性、事件、示例、预览包等）保留可追溯；维护者只能删除本部门的组件。
 
-已经部署过旧版本的库，执行一次 `component-hub-server/db/oracle/ddl/upgrade-component-code-reuse.sql`：把 `COMPONENT` 的 `UK_COMPONENT_CODE` 从普通唯一约束（含已删除行）改为**只约束未删除行的函数索引**。否则删掉组件后编码仍被占用，重新解析同名组件会报"组件英文名已经存在"（自动扫描会跳过并记一条说明，不会整仓失败）。执行后删除的编码即可被重新解析生成。
-
-已知限制：`COMPONENT` 表的 `UK_COMPONENT_CODE` 唯一约束**包含逻辑删除的行**，因此一个组件被逻辑删除后它的编码仍被占用。此时扫描会跳过该入口并在日志"说明"列写明 `组件编码已被占用（同名组件被删除后仍占用编码，需要单独处理）`，**不会**把整个仓库标记为失败；如需让编码在删除后可复用，需要把该唯一约束改为只约束未删除行（Oracle 函数索引：`CREATE UNIQUE INDEX UK_COMPONENT_CODE ON COMPONENT (CASE WHEN DELETED = 0 THEN CODE END)`）。
+当前 `db/oracle/ddl.sql` 中的 `UK_COMPONENT_CODE` 是只约束未删除行的函数唯一索引，组件逻辑删除后，其编码可以被重新解析使用。
 
 执行中文脚本前建议在 PowerShell 设置：
 
@@ -101,7 +98,7 @@ $env:NLS_LANG = "SIMPLIFIED CHINESE_CHINA.AL32UTF8"
 
 ## 本地测试账号
 
-三个账号统一使用本地开发密码 `ComponentHub#Dev2026`：
+三个账号统一使用本地开发密码 `HubSample_Only#742`：
 
 | 工号 | 角色 | 权限 |
 | --- | --- | --- |

@@ -337,4 +337,28 @@ class PreviewDependencyInstallerTest {
         assertThat(root.resolve("lifecycle-ran")).doesNotExist();
         assertThat(installer.ensure(root)).isEmpty();
     }
+
+    @Test
+    void retriesProductionOnlyInRelaxedModeWhenDevDependencyTriggersEngineError(@TempDir Path root) throws IOException {
+        prepareRepository(root, "yarn.lock");
+        var properties = properties();
+        properties.setStrictLockfile(false);
+        properties.setLogDirectory(root.resolve("diagnostics").toString());
+        var calls = new ArrayList<List<String>>();
+        var installer = new PreviewDependencyInstaller(properties, (command, work, stdin, stdout, stderr, timeout) -> {
+            calls.add(command);
+            if (calls.size() == 1) {
+                Files.writeString(stderr, "error @achrinza/node-ipc@9.2.6: The engine \"node\" is incompatible with this module.");
+                return 1;
+            }
+            Files.createDirectories(work.resolve("node_modules"));
+            return 0;
+        });
+
+        assertThat(installer.ensure(root)).isEmpty();
+        assertThat(calls).hasSize(2);
+        assertThat(calls.get(0)).contains("--pure-lockfile", "--ignore-engines", "--ignore-scripts");
+        assertThat(calls.get(1)).contains("--production");
+        assertThat(root.resolve("node_modules/.component-hub-install")).exists();
+    }
 }

@@ -1,5 +1,8 @@
 package com.company.componenthub.ai.model;
 
+import lombok.Getter;
+import lombok.Setter;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -8,10 +11,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * description : AI 模型白名单、API Key 池、冷却时间和提示词配置
+ * AI 模型白名单、API Key 池、冷却时间和提示词配置
  */
 @Component
 @ConfigurationProperties(prefix = "component-hub.ai")
+@Getter
+@Setter
 public class AiModelProperties {
     /**
      * 模型白名单
@@ -32,18 +37,12 @@ public class AiModelProperties {
      * 系统提示词资源路径
      */
     private String systemPromptPath = "classpath:prompt/system-prompt.txt";
+    private ModelExecutionProperties execution = new ModelExecutionProperties();
+
+    public void setExecution(ModelExecutionProperties value) { execution = value == null ? new ModelExecutionProperties() : value; }
 
     /**
-     * description : 返回模型配置
-     *
-     * @return 模型配置
-     */
-    public List<ModelOption> getModels() {
-        return models;
-    }
-
-    /**
-     * description : 设置模型配置
+     * 设置模型配置
      *
      * @param models 模型配置
      */
@@ -52,16 +51,7 @@ public class AiModelProperties {
     }
 
     /**
-     * description : 返回 API Key 池
-     *
-     * @return API Key
-     */
-    public List<String> getApiKeys() {
-        return apiKeys;
-    }
-
-    /**
-     * description : 设置 API Key 池
+     * 设置 API Key 池
      *
      * @param apiKeys API Key
      */
@@ -70,16 +60,7 @@ public class AiModelProperties {
     }
 
     /**
-     * description : 返回失败 Key 冷却时间
-     *
-     * @return 冷却时间
-     */
-    public Duration getKeyCooldown() {
-        return keyCooldown;
-    }
-
-    /**
-     * description : 设置失败 Key 冷却时间
+     * 设置失败 Key 冷却时间
      *
      * @param keyCooldown 冷却时间
      */
@@ -88,26 +69,10 @@ public class AiModelProperties {
     }
 
     /**
-     * description : 返回系统提示词资源路径
-     *
-     * @return 资源路径
+     * 单个可选模型配置
      */
-    public String getSystemPromptPath() {
-        return systemPromptPath;
-    }
-
-    /**
-     * description : 设置系统提示词资源路径
-     *
-     * @param systemPromptPath 资源路径
-     */
-    public void setSystemPromptPath(String systemPromptPath) {
-        this.systemPromptPath = systemPromptPath;
-    }
-
-    /**
-     * description : 单个可选模型配置
-     */
+    @Getter
+    @Setter
     public static class ModelOption {
         /**
          * 模型编码
@@ -123,59 +88,17 @@ public class AiModelProperties {
          * 是否启用
          */
         private boolean enabled = true;
+        private int contextWindowTokens = 100_000;
+        private int maxInputTokens = 65_000;
+        private int maxOutputTokens = 8192;
+        private int safetyTokens = 4096;
+        private boolean streaming = false;
+        private java.util.Map<String, Object> extraBody = new java.util.LinkedHashMap<>();
+        private String extraBodyJson = "";
 
-        /**
-         * description : 返回模型编码
-         *
-         * @return 模型编码
-         */
-        public String getCode() {
-            return code;
-        }
+        public void setExtraBodyJson(String value) { extraBodyJson = value == null ? "" : value; }
 
-        /**
-         * description : 设置模型编码
-         *
-         * @param code 模型编码
-         */
-        public void setCode(String code) {
-            this.code = code;
-        }
+        public void setExtraBody(java.util.Map<String, Object> value) { extraBody = value == null ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(value); }
 
-        /**
-         * description : 返回模型名称
-         *
-         * @return 模型名称
-         */
-        public String getName() {
-            return name;
-        }
-
-        /**
-         * description : 设置模型名称
-         *
-         * @param name 模型名称
-         */
-        public void setName(String name) {
-            this.name = name;
-        }
-
-        /**
-         * description : 返回是否启用
-         *
-         * @return 是否启用
-         */
-        public boolean isEnabled() {
-            return enabled;
-        }
-
-        /**
-         * description : 设置是否启用
-         *
-         * @param enabled 是否启用
-         */
-        public void setEnabled(boolean enabled) {
-            this.enabled = enabled;
-        }
     }
 }

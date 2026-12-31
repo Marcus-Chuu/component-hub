@@ -26,6 +26,19 @@ class PreviewRuntimeCoordinatorTest {
         assertThat(PreviewRuntimeCoordinator.runtimeSignals("EBADENGINE npm error E404")).isEmpty();
     }
 
+    @Test void runtimeSwitchAcceptsAnAlreadyIsolatedRepository(@TempDir Path root) throws Exception {
+        var fixture = new Fixture(root);
+        try (var workspace = PreviewRuntimeWorkspace.capture(fixture.source, root.resolve("cache/builds").toString());
+             var outer = workspace.select("test", copy -> Files.writeString(copy.resolve(".npmrc"), "legacy-peer-deps=true"))) {
+            var preview = new CatalogDtos.ComponentPreview("src/Widget.vue", Map.of("src/Widget.vue",
+                    Files.readString(outer.repository().resolve("src/Widget.vue"))), "", List.of());
+            var result = fixture.bundler.enrich(preview, outer.repository());
+            assertThat(result.files()).containsKey(PreviewVendorBundler.vendorKey("axios"));
+            assertThat(fixture.installRoots).hasSize(2).allMatch(path -> path.startsWith(root.resolve("cache/profiles")));
+        }
+        assertThat(fixture.source.resolve(".npmrc")).doesNotExist();
+    }
+
     @Test void normalPreviewEntryRetriesInSeparateRuntimeAndRetainsSource(@TempDir Path root) throws Exception {
         var fixture = new Fixture(root);
         var result = fixture.build();

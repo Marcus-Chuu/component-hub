@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { isCancel } from 'axios'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElDialog, ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
 import { IconBuilding, IconPlus, IconRefresh, IconSearch, IconStack2 } from '@tabler/icons-vue'
 import { optionApi, type ConfiguredOption, type OptionKind, type OptionPayload, type OptionReferences, type OptionStatus } from '../../api/options'
 import { useUserStore } from '../../stores/user'
@@ -156,7 +157,7 @@ async function toggle(row: ConfiguredOption) {
     ElMessage.success(next === 'ENABLED' ? '选项已启用' : '选项已停用')
     await load()
   } catch (cause) {
-    ElMessage.error(message(cause, '状态更新失败'))
+    if (!isCancel(cause)) ElMessage.error(message(cause, '状态更新失败'))
     await load()
   } finally {
     busy.value = false
@@ -177,7 +178,7 @@ async function remove(row: ConfiguredOption) {
     ElMessage.success('选项已删除')
     await load()
   } catch (cause) {
-    ElMessage.error(message(cause, '删除失败'))
+    if (!isCancel(cause)) ElMessage.error(message(cause, '删除失败'))
     await load()
   } finally {
     busy.value = false
@@ -188,7 +189,7 @@ onMounted(load)
 
 <template>
   <div class="admin-page options-page">
-    <header class="admin-page-head"><div><h1>基础选项管理</h1><p>维护各页面下拉框使用的部门与业务系统。</p></div><button v-if="user.isAdmin" class="primary-button" :disabled="loading || busy" @click="open()"><IconPlus :size="18" />新增{{ label }}</button></header>
+    <header class="admin-page-head"><div><div class="breadcrumb"><span>后台管理</span> / <b>基础选项管理</b></div><h1>基础选项管理</h1><p>维护各页面下拉框使用的部门与业务系统。</p></div><button v-if="user.isAdmin" class="primary-button" :disabled="loading || busy" @click="open()"><IconPlus :size="18" />新增{{ label }}</button></header>
     <p v-if="!user.isAdmin" role="alert">仅管理员可以配置基础选项。</p>
     <template v-else>
       <nav class="options-tabs" role="tablist" aria-label="基础选项类型"><button role="tab" :aria-selected="kind === 'departments'" :class="{active:kind === 'departments'}" :disabled="saving || busy" @click="selectKind('departments')"><IconBuilding :size="18" />部门</button><button role="tab" :aria-selected="kind === 'systems'" :class="{active:kind === 'systems'}" :disabled="saving || busy" @click="selectKind('systems')"><IconStack2 :size="18" />业务系统</button></nav>
@@ -219,40 +220,42 @@ onMounted(load)
 <style scoped>
 .options-tabs {
   display:flex;
-  gap:10px;
-  border-bottom:1px solid #e4e7ec;
-  margin-bottom:22px;
+  gap:8px;
+  border-bottom:1px solid var(--line);
+  margin-bottom:18px;
 }
 .options-tabs button {
   display:flex;
   align-items:center;
   gap:8px;
-  padding:12px 20px;
+  padding:10px 18px;
   border:0;
   border-bottom:2px solid transparent;
   background:transparent;
-  color:#667085;
+  color:var(--text-muted);
   cursor:pointer;
   font:inherit;
+  font-weight:500;
 }
 .options-tabs button.active {
-  color:#4f46e5;
-  border-bottom-color:#4f46e5;
+  color:var(--color-primary);
+  border-bottom-color:var(--color-primary);
   font-weight:600;
 }
 .options-filters {
-  padding:20px;
+  padding:18px 20px;
   display:flex;
   align-items:end;
   gap:14px;
-  margin-bottom:20px;
+  margin-bottom:16px;
   flex-wrap:wrap;
 }
 .options-filters label,.options-form>label {
   display:grid;
-  gap:8px;
-  color:#475467;
-  font-size:13px;
+  gap:7px;
+  color:var(--text-main);
+  font-size:var(--size-body);
+  font-weight:600;
 }
 .options-filters label:first-child {
   min-width:230px;
@@ -264,26 +267,27 @@ onMounted(load)
 .options-filters input,.options-form input {
   box-sizing:border-box;
   width:100%;
-  height:34px;
+  height:36px;
   padding:0 10px;
-  border:1px solid #d0d5dd;
-  border-radius:5px;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius-sm);
   font:inherit;
+  font-weight:400;
 }
 .options-form input:disabled {
-  background:#f9fafb;
-  color:#667085;
+  background:var(--surface-subtle);
+  color:var(--text-muted);
 }
 .options-results {
-  padding:20px;
+  padding:18px 20px;
 }
 .options-list-head {
   display:flex;
   align-items:center;
   justify-content:space-between;
-  margin-bottom:18px;
+  margin-bottom:14px;
   font-size:14px;
-  color:#344054;
+  color:var(--text-strong);
 }
 .options-table-scroll {
   overflow:auto;
@@ -293,40 +297,46 @@ onMounted(load)
   min-width:700px;
   border-collapse:collapse;
   text-align:left;
-  font-size:13px;
+  font-size:var(--size-body);line-height:var(--leading-table);
 }
 .options-table th {
-  background:#f9fafb;
-  font-weight:500;
-  color:#667085;
+  background:var(--surface-subtle);
+  font-weight:600;
+  font-size: var(--size-caption);
+  color:var(--text-muted);
   white-space:nowrap;
 }
 .options-table td,.options-table th {
-  padding:16px 12px;
-  border-bottom:1px solid #eaecf0;
+  padding:13px 12px;
+  border-bottom:1px solid var(--line);
+}
+.options-table tr:hover td {
+  background:var(--surface-subtle);
 }
 .options-table small {
   display:block;
-  color:#98a2b3;
-  font-size:12px;
-  margin-top:6px;
+  color:var(--text-subtle);
+  font-size: var(--size-caption);
+  margin-top:4px;
 }
 .options-status {
-  padding:4px 9px;
-  border-radius:12px;
+  padding:3px 8px;
+  border-radius:4px;
+  font-size: var(--size-caption);
+  font-weight:500;
   white-space:nowrap;
 }
 .options-status.enabled {
-  color:#067647;
-  background:#ecfdf3;
+  color:var(--color-success);
+  background:var(--color-success-soft);
 }
 .options-status.disabled {
-  color:#b54708;
-  background:#fffaeb;
+  color:var(--color-warning);
+  background:var(--color-warning-soft);
 }
 .options-references {
   max-width:300px;
-  color:#667085;
+  color:var(--text-muted);
   line-height:1.7;
 }
 .options-actions {
@@ -338,12 +348,13 @@ onMounted(load)
   border:0;
   background:transparent;
   font:inherit;
-  color:#4f46e5;
+  font-weight:500;
+  color:var(--color-primary);
   cursor:pointer;
   white-space:nowrap;
 }
 .options-actions .options-danger {
-  color:#d92d20;
+  color:var(--color-danger);
 }
 .options-actions button:disabled {
   color:#b0b6c1;
@@ -351,29 +362,32 @@ onMounted(load)
 }
 .options-table .options-empty {
   text-align:center;
-  color:#98a2b3;
+  color:var(--text-subtle);
   padding:48px;
 }
 .options-help {
-  font-size:13px;
-  color:#667085;
+  margin-top:14px;
+  font-size: var(--size-caption);
+  color:var(--text-muted);
   line-height:1.8;
 }
 .options-form {
   display:grid;
-  gap:18px;
+  gap:16px;
 }
 .options-form small {
-  color:#98a2b3;
-  font-size:12px;
+  color:var(--text-subtle);
+  font-size: var(--size-caption);
+  font-weight:400;
   line-height:1.6;
 }
 .options-error {
-  color:#b42318;
-  background:#fef3f2;
+  color:var(--color-danger);
+  background:var(--color-danger-soft);
+  border:1px solid var(--color-danger-border);
   padding:12px;
-  border-radius:5px;
-  font-size:13px;
+  border-radius:var(--radius-sm);
+  font-size: var(--size-caption);
   line-height:1.8;
 }
 .options-error span {

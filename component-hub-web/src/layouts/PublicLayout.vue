@@ -1,42 +1,65 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { IconBell, IconBox, IconChevronDown, IconLogout, IconUser } from '@tabler/icons-vue'
+import { IconBox, IconChevronDown, IconKey, IconLogout, IconMenu2, IconSearch, IconSun, IconMoon, IconX } from '@tabler/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
-import AuthDialog from '../components/AuthDialog.vue'
+import ComponentFinder from '../components/ComponentFinder.vue'
+import { dark, toggleTheme } from '../stores/theme'
 import { useUserStore } from '../stores/user'
 
 const route = useRoute()
 const router = useRouter()
 const user = useUserStore()
-const authOpen = ref(route.query.auth === 'login')
+const finder = ref<InstanceType<typeof ComponentFinder>>()
+const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 const accountOpen = ref(false)
-const noticeOpen = ref(false)
-
+const mobileNavOpen = ref(false)
 const navItems = computed(() => {
   const items = [
-    { label: '首页', to: '/', match: 'home' },
+    { label: '组件库', to: '/components', match: 'components' },
+    { label: '概览', to: '/overview', match: 'home' },
     { label: '使用指南', to: '/guide', match: 'guide' },
-    { label: '组件文档', to: '/components', match: 'components' },
   ]
-  if (user.canManage) items.push({ label: '后台管理', to: '/admin/components/create', match: 'admin' })
+  if (user.canManage) items.push({ label: '后台管理', to: '/admin/components', match: 'admin' })
   return items
 })
 
-watch(() => route.query.auth, (value) => { if (value === 'login') authOpen.value = true })
-async function loginSuccess() {
-  authOpen.value = false
-  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-  await router.replace(redirect || (user.canManage ? '/admin/components/create' : '/'))
+const userInitial = computed(() => (user.profile?.name || '用').trim().slice(0, 1))
+
+watch(() => route.fullPath, () => { mobileNavOpen.value = false; accountOpen.value = false })
+
+function openFinder() {
+  accountOpen.value = false
+  mobileNavOpen.value = false
+  finder.value?.open()
 }
-function logout() { user.logout(); accountOpen.value = false; router.push('/') }
-function unauthorized() { user.logout(); authOpen.value = true }
-function closeMenus() { accountOpen.value = false; noticeOpen.value = false }
+
+function logout() { void router.replace('/logout') }
+function unauthorized() {
+  user.logout(true)
+  void router.replace({ name: 'login', query: { redirect: route.fullPath } })
+}
+function passwordRequired() {
+  if (user.profile) user.profile.passwordChangeRequired = true
+  void router.replace('/account/password')
+}
+function closeMenus() { accountOpen.value = false }
+function onKeydown(event: KeyboardEvent) {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    openFinder()
+  }
+}
+
 onMounted(() => {
   window.addEventListener('component-hub:unauthorized', unauthorized)
+  window.addEventListener('component-hub:password-required', passwordRequired)
+  window.addEventListener('keydown', onKeydown)
   document.addEventListener('click', closeMenus)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('component-hub:unauthorized', unauthorized)
+  window.removeEventListener('component-hub:password-required', passwordRequired)
+  window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('click', closeMenus)
 })
 </script>
@@ -44,36 +67,87 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-shell">
     <header class="top-nav">
-      <RouterLink class="brand" to="/" aria-label="组件中心首页">
-        <span class="brand-mark"><IconBox :size="21" :stroke-width="1.9" /></span>
-        <span>组件中心</span>
-      </RouterLink>
-      <nav class="main-nav" aria-label="主导航">
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          :class="{ active: item.match === 'admin' ? String(route.name).startsWith('admin') : route.name === item.match }"
+      <div class="top-nav-left">
+        <button
+          class="mobile-nav-trigger"
+          type="button"
+          aria-label="打开导航菜单"
+          :aria-expanded="mobileNavOpen"
+          @click="mobileNavOpen = !mobileNavOpen"
         >
-          {{ item.label }}
+          <IconX v-if="mobileNavOpen" :size="20" />
+          <IconMenu2 v-else :size="20" />
+        </button>
+        <RouterLink class="brand" to="/" aria-label="组件中心首页">
+          <span class="brand-mark"><IconBox :size="18" :stroke-width="2" /></span>
+          <span>组件中心</span>
         </RouterLink>
-      </nav>
-      <div v-if="user.authenticated" class="account-area">
-        <div class="notice-wrap">
-          <button class="notice-button" type="button" aria-label="通知" :aria-expanded="noticeOpen" @click.stop="noticeOpen = !noticeOpen"><IconBell :size="18" /></button>
-          <div v-if="noticeOpen" class="notice-menu" @click.stop>
-            <b>通知</b>
-            <p class="notice-empty">暂无通知</p>
+        <nav class="main-nav" aria-label="主导航">
+          <RouterLink
+            v-for="item in navItems"
+            :key="item.to"
+            :to="item.to"
+            :class="{ active: item.match === 'admin' ? String(route.name).startsWith('admin') : route.name === item.match }"
+          >
+            {{ item.label }}
+          </RouterLink>
+        </nav>
+      </div>
+
+      <div class="top-nav-right">
+        <button type="button" class="topbar-search finder-trigger" aria-haspopup="dialog" aria-label="全局搜索组件" @click="openFinder">
+          <IconSearch :size="16" /><span>查找组件</span><kbd class="topbar-kbd">{{ shortcut }}</kbd>
+        </button>
+        <ComponentFinder ref="finder" :user-id="user.profile?.id" />
+
+        <button type="button" class="theme-toggle" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
+          <IconSun v-if="dark" :size="18" /><IconMoon v-else :size="18" />
+        </button>
+        <div class="account-area">
+          <button class="account-button" type="button" :aria-expanded="accountOpen" @click.stop="accountOpen = !accountOpen">
+            <span class="account-avatar">{{ userInitial }}</span>
+            <span class="account-name">{{ user.profile?.name }}</span>
+            <IconChevronDown :size="14" />
+          </button>
+          <div v-if="accountOpen" class="account-menu" @click.stop>
+            <div class="account-menu-head">
+              <b>{{ user.profile?.name }}</b>
+              <small>{{ user.profile?.departmentName || '企业研发团队' }}</small>
+            </div>
+            <RouterLink to="/account/password" @click="accountOpen = false">
+              <IconKey :size="15" />修改密码
+            </RouterLink>
+            <button type="button" @click="logout">
+              <IconLogout :size="15" />退出登录
+            </button>
           </div>
         </div>
-        <button class="account-button" type="button" @click.stop="accountOpen = !accountOpen"><span><IconUser :size="16" /></span>{{ user.profile?.name }}<IconChevronDown :size="15" /></button>
-        <div v-if="accountOpen" class="account-menu"><b>{{ user.profile?.name }}</b><small>{{ user.profile?.departmentName }}</small><button type="button" @click="logout"><IconLogout :size="16" />退出登录</button></div>
       </div>
-      <button v-else class="login-button" type="button" @click="authOpen = true"><IconUser :size="17" />登录</button>
     </header>
+
+    <nav v-if="mobileNavOpen" class="mobile-nav-drawer" aria-label="移动端导航">
+      <RouterLink
+        v-for="item in navItems"
+        :key="item.to"
+        :to="item.to"
+        :class="{ active: item.match === 'admin' ? String(route.name).startsWith('admin') : route.name === item.match }"
+      >
+        {{ item.label }}
+      </RouterLink>
+    </nav>
+
     <main>
       <RouterView />
     </main>
-    <AuthDialog v-if="authOpen" @close="authOpen = false" @success="loginSuccess" />
   </div>
 </template>
+
+<style scoped>
+.finder-trigger { cursor: pointer; font-size: 14px; white-space: nowrap; }
+.finder-trigger span { margin-right: auto; }
+.finder-trigger:hover { color: var(--color-primary); border-color: var(--color-primary-border); }
+@media (max-width: 768px) {
+  .top-nav .finder-trigger { display: inline-flex; width: 34px; justify-content: center; padding: 0; }
+  .finder-trigger span, .finder-trigger kbd { display: none; }
+}
+</style>

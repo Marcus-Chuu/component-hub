@@ -11,7 +11,8 @@
                u.dept_id,
                d.name as department_name,
                u.status,
-               u.version_lock
+               u.version_lock,
+               u.password_change_required
           from sys_user u
           join sys_department d on d.id = u.dept_id and d.deleted = 0
          where upper(u.employee_no) = upper(#{employeeNo})
@@ -19,10 +20,22 @@
     </select>
 
     <select id="findSession" resultType="com.company.componenthub.auth.infrastructure.AuthMapper$SessionRow">
-        select u.id, u.status, u.version_lock from sys_user u
+        select u.id, u.status, u.version_lock, u.password_change_required from sys_user u
           join sys_department d on d.id = u.dept_id and d.deleted = 0
          where u.id = #{userId} and u.deleted = 0
     </select>
+
+    <select id="findUserById" resultType="com.company.componenthub.auth.infrastructure.AuthMapper$UserRow">
+        select u.id,u.employee_no,u.name,u.password_hash,u.dept_id,d.name as department_name,u.status,
+               u.version_lock,u.password_change_required
+          from sys_user u join sys_department d on d.id=u.dept_id and d.deleted=0
+         where u.id=#{userId} and u.deleted=0
+    </select>
+    <update id="changePassword">
+        update sys_user set password_hash=#{hash},password_change_required=0,version_lock=version_lock+1,
+               updated_by=#{userId},updated_at=systimestamp
+         where id=#{userId} and version_lock=#{version} and status='ENABLED' and deleted=0
+    </update>
 
     <select id="findRoles" resultType="java.lang.String">
         select r.code

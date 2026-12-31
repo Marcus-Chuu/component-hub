@@ -53,6 +53,12 @@ public class AdminAutoDraftController {
         return ApiResponse.success(controlService.updateEnabled(request == null ? null : request.enabled()));
     }
 
+    /** 单独设置从下一轮开始使用的覆盖策略。 */
+    @PutMapping("/overwrite")
+    public ApiResponse<AutoDraftDtos.SettingView> updateOverwrite(@RequestBody AutoDraftDtos.OverwriteRequest request) {
+        return ApiResponse.success(controlService.updateOverwrite(request.overwrite()));
+    }
+
     /**
      * description : 手动触发一次扫描，忽略定时开关
      *

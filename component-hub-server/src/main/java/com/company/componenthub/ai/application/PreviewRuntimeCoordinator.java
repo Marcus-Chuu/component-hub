@@ -54,12 +54,17 @@ public class PreviewRuntimeCoordinator {
 
     boolean enabled() { return properties.isEnabled(); }
 
+    /** 版本探测与安装共用本轮的镜像和包管理器设置，避免读到旧部署的命令行参数。 */
+    PreviewRuntimeCoordinator forBuild(PreviewBuildSettings.Engine engine) {
+        return new PreviewRuntimeCoordinator(properties, engine.config(), engine.runner(), model);
+    }
+
     CatalogDtos.ComponentPreview build(CatalogDtos.ComponentPreview source, Path repository, Build build) {
         if (source == null || repository == null) return source;
         if (!bundle.isTrustedBuildEnvironment()) return warning(source, "自动运行环境选择需要受信任的隔离构建环境。");
         var attempts = new ArrayList<Map<String, Object>>();
         CatalogDtos.ComponentPreview latest = source;
-        try (var workspace = PreviewRuntimeWorkspace.capture(repository, properties.getWorkDirectory())) {
+        try (var workspace = PreviewRuntimeWorkspace.capture(repository, Path.of(properties.getWorkDirectory(), "profiles").toString())) {
             var requirements = PreviewRuntimeRequirements.inspect(workspace.snapshot(), source.entryFile(), bundle);
             var available = listRuntimeProfiles(workspace.snapshot(), repository, requirements);
             String choiceKey = PreviewRuntimeWorkspace.hash(JSON.writeValueAsString(requirements) + "\n" + properties.getDefaultProfile());
@@ -172,12 +177,11 @@ public class PreviewRuntimeCoordinator {
                     "availableProfiles", candidates.stream().map(PreviewRuntimeCoordinator::description).toList(),
                     "errorSignals", signals, "runtimeErrorExcerpt", runtimeExcerpt(errors)));
             String modelName = properties.getModel().isBlank() ? model.defaultModelName() : properties.getModel();
-            String response = AiTaskService.callBeforeDeadline(() -> model.generateRuntimeDecision(SYSTEM_PROMPT, context, modelName),
+            String response = model.managesCallLifecycle() ? model.generateRuntimeDecision(SYSTEM_PROMPT, context, modelName)
+                    : com.company.componenthub.ai.model.ModelCalls.beforeDeadline(() -> model.generateRuntimeDecision(SYSTEM_PROMPT, context, modelName),
                     System.nanoTime() + properties.getDecisionTimeout().toNanos());
             if (response == null || response.length() > 4096) throw new IOException("模型运行环境决策为空或超过大小限制");
-            response = response.strip();
-            if (response.startsWith("```")) response = response.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "");
-            var decision = JSON.readTree(response);
+            var decision = AiDraftCodec.readJson(response, JSON);
             if (decision == null || !decision.isObject()) throw new IOException("模型运行环境决策应为 JSON 对象");
             var fields = decision.fieldNames();
             while (fields.hasNext()) {

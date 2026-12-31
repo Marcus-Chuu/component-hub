@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { isCancel } from 'axios'
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElDialog, ElMessage, ElMessageBox, ElOption, ElPagination, ElSelect } from 'element-plus'
 import { IconPlus, IconRefresh, IconSearch } from '@tabler/icons-vue'
 import { authApi, type DepartmentItem } from '../../api/auth'
 import { userManagementApi, type ManagedUser, type RoleOption, type UserRole, type UserStatus } from '../../api/users'
@@ -93,7 +94,7 @@ async function changedSelf(id: number | undefined) {
   if (id !== user.profile?.id) return false
   user.logout()
   ElMessage.success('账号信息已更新，请重新登录')
-  await router.replace({ path: '/', query: { auth: 'login' } })
+  await router.replace('/login')
   return true
 }
 
@@ -113,7 +114,7 @@ async function save() {
     saving.value = false
     closeEditor()
     if (await changedSelf(row?.id)) return
-    ElMessage.success(mode === 'password' ? '密码已重置，该账号需重新登录' : '用户信息已保存')
+    ElMessage.success(mode === 'password' ? '密码已重置，该账号下次登录需修改初始密码' : '用户信息已保存')
     await load()
   } catch (error) {
     formError.value = message(error, '保存失败，请重试')
@@ -132,7 +133,7 @@ async function changeStatus(row: ManagedUser) {
     await userManagementApi.changeStatus(row.id, next, row.versionLock)
     ElMessage.success(next === 'ENABLED' ? '账号已启用' : '账号已停用')
     await load()
-  } catch (error) { ElMessage.error(message(error, '账号状态更新失败')); await load() }
+  } catch (error) { if (!isCancel(error)) ElMessage.error(message(error, '账号状态更新失败')); await load() }
   finally { busyId.value = undefined }
 }
 
@@ -143,7 +144,7 @@ async function cancelAccount(row: ManagedUser) {
   } catch { return }
   busyId.value = row.id
   try { await userManagementApi.cancel(row.id, row.versionLock); ElMessage.success('账号已注销'); await load() }
-  catch (error) { ElMessage.error(message(error, '注销失败')); await load() }
+  catch (error) { if (!isCancel(error)) ElMessage.error(message(error, '注销失败')); await load() }
   finally { busyId.value = undefined }
 }
 
@@ -153,7 +154,7 @@ onMounted(async () => { if (user.isAdmin) await Promise.all([loadOptions(), load
 
 <template>
   <div class="admin-page users-page">
-    <header class="admin-page-head"><div><h1>用户管理</h1><p>查看全部账号，维护用户资料、角色与登录权限。</p></div><button v-if="user.isAdmin" class="primary-button" :disabled="!!optionsError || !roles.length" @click="open('create')"><IconPlus :size="18" />新增用户</button></header>
+    <header class="admin-page-head"><div><div class="breadcrumb"><span>后台管理</span> / <b>用户管理</b></div><h1>用户管理</h1><p>查看全部账号，维护用户资料、角色与登录权限。</p></div><button v-if="user.isAdmin" class="primary-button" :disabled="!!optionsError || !roles.length" @click="open('create')"><IconPlus :size="18" />新增用户</button></header>
     <p v-if="!user.isAdmin" role="alert">仅管理员可以查看和管理用户。</p>
     <template v-else>
       <div v-if="optionsError" class="users-error" role="alert">{{ optionsError }}<button class="secondary-button" @click="loadOptions">重试</button></div>
@@ -196,7 +197,7 @@ onMounted(async () => { if (user.isAdmin) await Promise.all([loadOptions(), load
           </template>
           <fieldset v-if="editor === 'create' || editor === 'roles'"><legend>用户角色（至少选择一项）</legend><label v-for="role in roles" :key="role.code" class="users-checkbox"><input v-model="form.roles" type="checkbox" :value="role.code" :disabled="target?.id === user.profile?.id && role.code === 'ADMIN'" />{{ roleLabels[role.code] }}<small>{{ role.code }}</small></label></fieldset>
           <template v-if="editor === 'create' || editor === 'password'">
-            <p class="users-password-hint">{{ editor === 'create' ? '设置初始密码' : '重置后旧密码和现有登录凭证立即失效' }}。密码为 8～64 个字符，UTF-8 最多 72 字节。</p>
+            <p class="users-password-hint">{{ editor === 'create' ? '设置初始密码' : '重置后旧密码和现有登录凭证立即失效' }}，用户下次登录需修改初始密码。密码为 8～64 个字符，UTF-8 最多 72 字节。</p>
             <label>新密码<input v-model="form.password" name="password" type="password" minlength="8" maxlength="64" autocomplete="new-password" required /></label>
             <label>确认密码<input v-model="form.confirmPassword" name="confirmPassword" type="password" maxlength="64" autocomplete="new-password" required /></label>
           </template>
@@ -209,5 +210,5 @@ onMounted(async () => { if (user.isAdmin) await Promise.all([loadOptions(), load
 </template>
 
 <style scoped>
-.users-filters{display:flex;gap:14px;align-items:end;flex-wrap:wrap;padding:20px;margin-bottom:20px}.users-filters label{display:grid;gap:7px;min-width:145px;flex:1;font-size:13px;color:#475467}.users-filters .users-keyword{flex:1.5;min-width:190px}.users-filters input,.users-form input:not([type=checkbox]){height:34px;border:1px solid #d0d5dd;border-radius:5px;padding:0 10px;width:100%;box-sizing:border-box;font:inherit}.users-results{padding:20px}.users-list-head{display:flex;align-items:center;justify-content:space-between;color:#667085;margin-bottom:18px;font-size:13px}.users-table-scroll{overflow:auto}.users-table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;min-width:980px}.users-table th{background:#f9fafb;color:#667085;font-weight:500;white-space:nowrap}.users-table td,.users-table th{padding:15px 12px;border-bottom:1px solid #eaecf0}.users-table small{display:block;color:#98a2b3;margin-top:5px;font-size:12px}.users-role{display:inline-block;border:1px solid #eaecf0;background:#f9fafb;border-radius:4px;padding:3px 7px;margin:2px 4px 2px 0;white-space:nowrap}.users-status{border-radius:12px;padding:4px 9px;white-space:nowrap;background:#f2f4f7;color:#667085}.users-status.enabled{color:#067647;background:#ecfdf3}.users-status.disabled{color:#b54708;background:#fffaeb}.users-actions{display:flex;gap:10px;flex-wrap:wrap;max-width:250px}.users-actions button{padding:0;border:0;background:transparent;color:#4f46e5;cursor:pointer;font:inherit;white-space:nowrap}.users-actions .users-danger{color:#d92d20}.users-actions button:disabled{color:#b0b6c1;cursor:not-allowed}.users-table .users-empty{text-align:center;padding:48px;color:#98a2b3}.el-pagination{margin-top:20px;justify-content:flex-end}.users-note,.users-password-hint{color:#667085;font-size:13px;line-height:1.7}.users-error{color:#b42318;background:#fef3f2;padding:12px;border-radius:5px;font-size:13px;line-height:1.7}.users-error button{margin-left:12px}.users-form{display:grid;gap:18px}.users-form>label{display:grid;gap:8px;color:#344054;font-size:14px}.users-form fieldset{border:1px solid #eaecf0;border-radius:6px;padding:14px;display:grid;gap:12px}.users-form legend{padding:0 6px;color:#475467;font-size:13px}.users-checkbox{display:flex;align-items:center;gap:8px}.users-checkbox small{color:#98a2b3;margin-left:auto}.users-target{background:#f9fafb;margin:0;padding:12px;border-radius:5px}.users-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}.users-form input:disabled{background:#f9fafb;color:#667085}@media(max-width:700px){.users-filters{padding:14px}.users-results{padding:12px}.el-pagination{overflow:auto;justify-content:flex-start}.users-filters label{min-width:40%}}
+.users-filters{display:flex;gap:14px;align-items:end;flex-wrap:wrap;padding:18px 20px;margin-bottom:16px}.users-filters label{display:grid;gap:7px;min-width:145px;flex:1;font-size:var(--size-body);font-weight:600;color:var(--text-main)}.users-filters .users-keyword{flex:1.5;min-width:190px}.users-filters input,.users-form input:not([type=checkbox]){height:36px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:0 10px;width:100%;box-sizing:border-box;font:inherit;font-weight:400}.users-results{padding:18px 20px}.users-list-head{display:flex;align-items:center;justify-content:space-between;color:var(--text-muted);margin-bottom:14px;font-size: var(--size-caption)}.users-table-scroll{overflow:auto}.users-table{width:100%;border-collapse:collapse;text-align:left;font-size:var(--size-body);line-height:var(--leading-table);min-width:980px}.users-table th{background:var(--surface-subtle);color:var(--text-muted);font-weight:600;font-size: var(--size-caption);white-space:nowrap}.users-table td,.users-table th{padding:13px 12px;border-bottom:1px solid var(--line)}.users-table tr:hover td{background:var(--surface-subtle)}.users-table small{display:block;color:var(--text-subtle);margin-top:4px;font-size: var(--size-caption)}.users-role{display:inline-block;border:1px solid var(--line);background:var(--surface-subtle);border-radius:4px;padding:2px 7px;margin:2px 4px 2px 0;font-size: var(--size-caption);white-space:nowrap}.users-status{border-radius:4px;padding:3px 8px;font-size: var(--size-caption);font-weight:500;white-space:nowrap;background:#f2f4f7;color:var(--text-muted)}.users-status.enabled{color:var(--color-success);background:var(--color-success-soft)}.users-status.disabled{color:var(--color-warning);background:var(--color-warning-soft)}.users-actions{display:flex;gap:12px;flex-wrap:wrap;max-width:250px}.users-actions button{padding:0;border:0;background:transparent;color:var(--color-primary);cursor:pointer;font:inherit;font-weight:500;white-space:nowrap}.users-actions .users-danger{color:var(--color-danger)}.users-actions button:disabled{color:#b0b6c1;cursor:not-allowed}.users-table .users-empty{text-align:center;padding:48px;color:var(--text-subtle)}.el-pagination{margin-top:18px;justify-content:flex-end}.users-note,.users-password-hint{color:var(--text-muted);font-size: var(--size-caption);line-height:1.7;margin-top:14px}.users-error{color:var(--color-danger);background:var(--color-danger-soft);border:1px solid var(--color-danger-border);padding:12px;border-radius:var(--radius-sm);font-size: var(--size-caption);line-height:1.7}.users-error button{margin-left:12px}.users-form{display:grid;gap:16px}.users-form>label{display:grid;gap:7px;color:var(--text-main);font-size:var(--size-body);font-weight:600}.users-form fieldset{border:1px solid var(--line);border-radius:var(--radius-sm);padding:14px;display:grid;gap:10px}.users-form legend{padding:0 6px;color:var(--text-muted);font-size: var(--size-caption);font-weight:600}.users-checkbox{display:flex;align-items:center;gap:8px;font-weight:400}.users-checkbox small{color:var(--text-subtle);margin-left:auto}.users-target{background:var(--surface-subtle);margin:0;padding:10px 12px;border-radius:var(--radius-sm);font-weight:600}.users-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}.users-form input:disabled{background:var(--surface-subtle);color:var(--text-muted)}@media(max-width:700px){.users-filters{padding:14px}.users-results{padding:12px}.el-pagination{overflow:auto;justify-content:flex-start}.users-filters label{min-width:40%}}
 </style>

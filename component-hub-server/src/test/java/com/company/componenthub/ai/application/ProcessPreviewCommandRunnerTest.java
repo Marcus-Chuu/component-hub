@@ -12,6 +12,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ProcessPreviewCommandRunnerTest {
+    @Test void configuredSandboxIsMandatoryAndReceivesLiteralArguments(@TempDir Path root) throws Exception {
+        var properties = new PreviewBundleProperties();
+        properties.setSandboxWrapper(root.resolve("missing-wrapper").toString());
+        var runner = new ProcessPreviewCommandRunner(properties);
+        assertThatThrownBy(() -> runner.isolatedCommand(java.util.List.of("node", "file with spaces.js"), root, null))
+                .isInstanceOf(java.io.IOException.class);
+        Path wrapper = root.resolve("sandbox-wrapper"); Files.writeString(wrapper, "test wrapper");
+        wrapper.toFile().setExecutable(true);
+        properties.setSandboxWrapper(wrapper.toString());
+        assertThat(runner.isolatedCommand(java.util.List.of("node", "file with spaces.js", "$(literal)"), root, null))
+                .containsExactly(wrapper.toString(),root.toAbsolutePath().normalize().toString(),"node","file with spaces.js","$(literal)");
+    }
     @Test void selectedRuntimeControlsActualProcessNodePathAndCli(@TempDir Path root) throws Exception {
         String name = System.getProperty("os.name", "").toLowerCase().contains("win") ? "node.exe" : "node";
         Path node = java.util.Arrays.stream(System.getenv("PATH").split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
@@ -66,7 +78,11 @@ class ProcessPreviewCommandRunnerTest {
                 .containsEntry("npm_config_userconfig", config.toString())
                 .containsEntry("npm_config_ignore_scripts", "true").containsEntry("YARN_ENABLE_SCRIPTS", "false")
                 .containsEntry("YARN_NODE_LINKER", "node-modules").containsEntry("CI", "true")
-                .containsEntry("YARN_ENABLE_IMMUTABLE_INSTALLS", "false");
+                .containsEntry("YARN_ENABLE_IMMUTABLE_INSTALLS", "false")
+                .doesNotContainKey("npm_config_engine_strict");
+        properties.setStrictLockfile(false);
+        runner.configurePackageEnvironment(environment);
+        assertThat(environment).containsEntry("npm_config_engine_strict", "false");
     }
     @Test void rejectsCredentialsAndInvalidRegistryUrls() {
         var properties = new PreviewBundleProperties();

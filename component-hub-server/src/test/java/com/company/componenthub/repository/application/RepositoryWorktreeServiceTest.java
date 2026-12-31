@@ -58,9 +58,21 @@ class RepositoryWorktreeServiceTest {
             var service = new RepositoryWorktreeService(root.resolve("cache").toString(), mock(RepositoryMapper.class));
             Path work = service.checkout(repository(remote), "main");
             Files.writeString(work.resolve("package.json"), "{\"name\":\"locally-modified\"}");
-            assertThatThrownBy(() -> service.checkout(repository(remote), "main")).isInstanceOf(BusinessException.class).hasMessageContaining("未提交");
+            assertThatThrownBy(() -> service.checkout(repository(remote), "main")).isInstanceOf(BusinessException.class).hasMessageContaining("未提交").hasMessageContaining("package.json");
             assertThat(Files.readString(work.resolve("package.json"))).contains("locally-modified");
             assertThat(Files.readString(remote.resolve("package.json"))).contains("fixture");
+        }
+    }
+
+    @Test
+    void refusesToSendCredentialsToAnOldOrigin(@TempDir Path root) throws Exception {
+        Path remote = root.resolve("initial");
+        try (var git = source(remote)) {
+            var service = new RepositoryWorktreeService(root.resolve("cache").toString(), mock(RepositoryMapper.class));
+            Path work = service.checkout(repository(remote), "main");
+            assertThatThrownBy(() -> service.checkout(repository(root.resolve("replacement")), "main"))
+                    .isInstanceOf(BusinessException.class).hasMessageContaining("远程地址");
+            assertThat(service.commitId(work)).isEqualTo(git.getRepository().resolve("HEAD").name());
         }
     }
 

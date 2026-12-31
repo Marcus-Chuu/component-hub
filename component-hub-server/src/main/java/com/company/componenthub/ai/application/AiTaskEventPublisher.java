@@ -16,6 +16,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 @Component
 public class AiTaskEventPublisher {
+    private final com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper tasks;
+    public AiTaskEventPublisher(com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper tasks) { this.tasks = tasks; }
     /**
      * 任务 SSE 连接表（任务主键 -> 连接列表）
      */
@@ -39,7 +41,9 @@ public class AiTaskEventPublisher {
         try {
             emitter.send(SseEmitter.event().name("task-status").data(
                     new AiDtos.ProgressEvent("task-status", status.stage(), status.progress(), status.status())));
-            startHeartbeat(taskId, emitter);
+            if (java.util.Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT").contains(status.status())) {
+                remove(taskId, emitter); safeComplete(emitter);
+            } else startHeartbeat(taskId, emitter);
         } catch (IOException | IllegalStateException exception) {
             remove(taskId, emitter);
             safeComplete(emitter);
@@ -90,13 +94,20 @@ public class AiTaskEventPublisher {
                 while (active(taskId, emitter)) {
                     Thread.sleep(15_000);
                     if (active(taskId, emitter)) {
+                        // Another Hub instance may own this task. Persisted state also closes remote streams.
+                        var state = tasks.findTask(taskId);
+                        if (state == null || java.util.Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT").contains(state.status())) {
+                            remove(taskId, emitter); safeComplete(emitter); return;
+                        }
+                        emitter.send(SseEmitter.event().name("task-progress").data(
+                                new AiDtos.ProgressEvent("stage-progress", state.stage(), state.progress(), state.stage())));
                         emitter.send(SseEmitter.event().name("heartbeat").data(
                                 new AiDtos.ProgressEvent("heartbeat", "heartbeat", null, "连接正常")));
                     }
                 }
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
-            } catch (IOException | IllegalStateException exception) {
+            } catch (IOException | RuntimeException exception) {
                 remove(taskId, emitter);
                 safeComplete(emitter);
             }

@@ -55,9 +55,11 @@ final class PreviewStyleCompiler {
             var jobs = new ArrayList<Map<String, String>>();
             for (var entry : candidates) {
                 var context = PreviewRepositoryLayout.resolve(repository, entry.getKey());
-                var notes = installations.computeIfAbsent(context.installDirectory(), directory -> installer.ensure(directory, runtime));
+                boolean localCompiler = !properties.resolvedStyleToolDirectory().isBlank();
+                var notes = !properties.isInstallDependencies() && localCompiler ? List.<String>of()
+                        : installations.computeIfAbsent(context.installDirectory(), directory -> installer.ensure(directory, runtime));
                 notes.forEach(note -> { if (!warnings.contains(note)) warnings.add(note); });
-                if (notes.isEmpty()) jobs.add(Map.of("key", entry.getKey(), "source", entry.getValue(), "packageDirectory", context.packageDirectory().toString()));
+                if (notes.isEmpty() || localCompiler) jobs.add(Map.of("key", entry.getKey(), "source", entry.getValue(), "packageDirectory", context.packageDirectory().toString()));
             }
             if (jobs.isEmpty()) return new CatalogDtos.ComponentPreview(preview.entryFile(), preview.files(), preview.defaultSlot(), warnings);
             workspace = Files.createTempDirectory("component-hub-preview-style-");
@@ -68,7 +70,7 @@ final class PreviewStyleCompiler {
             }
             Path input = workspace.resolve("input.json");
             Files.writeString(input, JSON.writeValueAsString(Map.of("repository", repository.toRealPath().toString(), "jobs", jobs,
-                    "toolDirectory", properties.getStyleToolDirectory().isBlank() ? "" : Path.of(properties.getStyleToolDirectory()).toAbsolutePath().normalize().toString(),
+                    "toolDirectory", properties.resolvedStyleToolDirectory(),
                     "aliases", aliases, "additionalData", properties.getStyleAdditionalData(), "maxBytes", properties.getMaxTotalBytes())), StandardCharsets.UTF_8);
             command = List.of(runtime == null ? properties.getNodeExecutable() : runtime.nodeExecutable(), script.toString());
             int exit = runner.run(command, repository, input, workspace.resolve("result.json"), workspace.resolve("style.err"), properties.getTimeout(), runtime);

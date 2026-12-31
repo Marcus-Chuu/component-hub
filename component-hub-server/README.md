@@ -1,5 +1,7 @@
 # Component Hub Server
 
+系统功能介绍与操作步骤请阅读 [系统功能与使用说明](docs/系统使用手册.md)。
+
 项目总览、需求、设计、预览实现和测试说明集中在 [docs 文档目录](docs/index.md)。正式部署资料位于 [deploy/production](deploy/production/README.md)，测试资料统一保存到工程根目录的 `test-data/`。
 
 
@@ -90,7 +92,7 @@ D:\Oracle\product\26ai\Oracle-Local-Installation.md
 component-hub-server/
 ├─ docs/                          项目文档
 ├─ deploy/production/             正式部署配置和 SQL
-├─ db/oracle/ddl/                 Oracle 结构与升级脚本
+├─ db/oracle/                     Oracle 清理、建表、初始化及自动扫描草稿清理脚本
 ├─ src/main/resources/
 │  ├─ application.yml             本机开发配置
 │  └─ application-prod.yml        生产环境变量配置
@@ -177,28 +179,28 @@ flowchart LR
 | `USER` | 使用公开页面，访问 `/api/admin/**` 返回 403 |
 | 游客 | 访问公开组件、首页、文件、登录和注册接口 |
 
-本地种子账号定义在工程根目录的 `test-data/sql/seed-data.sql`。默认开发账号只用于本机验收，生产环境部署前必须删除、禁用或重置。
+本地种子账号定义在 `db/oracle/dml_test.sql`，只用于独立测试库。生产初始化使用 `db/oracle/dml_prod.sql`，管理员资料由内网部署人员填写；登录页面不展示或预填任何默认账号密码。
 
 ## 6. 数据库
 
-### 6.1 初始化与升级方式
+### 6.1 数据库初始化
 
-数据库结构与升级脚本保存在 `db/oracle/ddl/`。正式清理、账号刷数和核对脚本保存在 `deploy/production/`。演示账号及组件种子数据保存在工程根目录的 `test-data/sql/`，与生产交付资料分开。
+数据库统一提供 `db/oracle/rollback.sql`、`ddl.sql`、`dml_prod.sql`、`dml_test.sql` 和 `clear.sql`。`clear.sql` 单独清除自动扫描标记的未发布草稿，执行说明见 [数据库脚本](db/oracle/README.md)。
 
-正式环境按 [生产部署文档](deploy/production/README.md) 执行。空库先执行 `ddl/schema.sql`，再填写密码哈希并执行 `initialize-production.sql`、`verify-production.sql`，核对后提交。已有测试库切换正式环境时，使用 `reset-production-data.sql` 的全量数据清理流程。
+正式环境按 [生产部署文档](deploy/production/README.md) 执行。空库先执行 `ddl.sql`，再执行 `dml_prod.sql`，脚本已内置初始密码的 BCrypt 哈希，成功后自动提交。清除旧数据并重建时，先停止服务、完成备份，再执行 `rollback.sql`。
 
 本地空测试库可以执行以下示例，已有测试数据的备份清理见 [测试说明](docs/testing.md)。
 
 ```sql
-@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl/schema.sql
-@D:/Codex/ComponentHub/test-data/sql/seed-data.sql
+@D:/Codex/ComponentHub/component-hub-server/db/oracle/ddl.sql
+@D:/Codex/ComponentHub/component-hub-server/db/oracle/dml_test.sql
 ```
 
-`schema.sql` 适用于空 schema，增量升级按当前库版本选择相应脚本。`rollback.sql` 会删除表与序列，应在已备份的专门重建流程中使用。执行 UTF-8 中文脚本前，为 SQL*Plus 配置相应的客户端字符集。
+`ddl.sql` 适用于空 schema，两份 DML 仅能选择一份执行，且都要求全部应用表为空。`rollback.sql` 会删除表和序列，DDL 隐式提交，不能事务回滚。内网交付白名单排除 `dml_test.sql`。执行 UTF-8 中文脚本前，为 SQL*Plus 配置相应的客户端字符集。
 
 ### 6.2 表清单与作用
 
-当前最终结构共 27 张表。
+当前最终结构共 28 张表。
 
 #### 用户、权限与业务归属
 
@@ -255,6 +257,7 @@ flowchart LR
 | `AUDIT_LOG` | 关键操作审计 | 保存用户、动作、目标、结果、TraceId 和简要信息 |
 | `AUTO_DRAFT_LOG` | 自动草稿执行日志 | 保存系统、Git 提交号、执行状态、生成数量、跳过的非组件文件数量和错误摘要 |
 | `AUTO_DRAFT_SETTING` | 自动草稿定时扫描开关 | 单行配置（主键固定为 1），管理端页面可运行时切换，配置文件的 `enabled` 只作为初始值 |
+| `AI_MODEL_LEASE` | 多实例模型调用共享租约 | 可选启用，短事务获取与续约，按 owner 释放，不保存凭据或源码 |
 
 ### 6.3 通用字段
 
@@ -356,10 +359,11 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 
 - local 默认模型 `deepseek-flash`（V4.1 Flash），可选 `deepseek-v4-pro`（V4 Pro）；prod 默认 `Qwen3.6-27B-ascend`，可选 `deepseek-v4-flash`。温度 `0.2`。
 - 两个 V4 模型显式使用 `thinking.type=disabled`，避免默认思考模式要求回传 `reasoning_content` 与现有 Spring AI 仓库工具调用链不兼容；其他企业模型不附加此参数。
-- 单任务总超时默认 180 秒。
-- 模型最多尝试 2 次。
+- 模型调用统一限流：默认并发 1、等待队列 32、排队最长 20 分钟；取得配额后生成最多 10 分钟，运行环境诊断最多 3 分钟。多实例可通过 Oracle `AI_MODEL_LEASE` 共享配额。
+- 默认最多尝试 3 次，仅临时网络故障、408/429/5xx 等有限退避重试；内部 SDK 与业务层不再叠加重试。生成超时、取消、上下文超限或格式错误直接结束该阶段。
+- 按模型配置上下文窗口、输入上限、输出上限和余量；默认 100000 / 65000 / 8192 / 4096，使用保守的 UTF-8 token 上界估算，并在每个 HTTP 请求发送前校验工具历史。模型实际 token 用量以返回的 usage 为准。
 - AI 解析页面只展示后端配置并启用的模型，API Key 不会下发到前端。
-- 多个 API Key 按“当前 Key 优先”使用；遇到 401、402、429、额度不足、余额不足或限流时自动切换下一把。
+- 多个 API Key 按“当前 Key 优先”使用，401/403/402 冷却故障密钥并在总尝试上限内选择其他可用密钥；429 遵守 Retry-After 退避，所有密钥共用模型配额。
 - 失败 Key 默认冷却 10 分钟，冷却状态保存在当前服务进程内，服务重启后重新开始检测。
 - 模型返回 Markdown JSON 代码块时会自动剥离代码块。
 - `optionalValues`、回调参数等字段返回数组或对象时会转换为文本。
@@ -371,6 +375,8 @@ AiTaskService -> ModelGateway -> DeepSeekModelGateway -> Spring AI ChatClient
 动态预览使用解析阶段读取的真实 Vue SFC。后端负责源码组装、按需安装依赖、预编译样式和打包第三方 JS，浏览器根据 Vue 主版本加载预置运行时，再通过 SFC loader 在 sandbox iframe 中编译、挂载组件。动态参数、插槽与事件通过消息传递。源码组装阶段限制为 30 个文件、1 MiB，保存阶段限制为包含产物和元数据在内的 40 个文件、4 MiB。
 
 完整的处理顺序、Node 与 Vue 版本选择、模型诊断边界、数据保存、缓存和日志定位见 [组件预览实现说明](docs/component-preview.md)。
+
+模型调度参数模板见 [model-execution.example.properties](config/model-execution.example.properties)。正式网关的生成时限由 `component-hub.ai.execution` 管理，旧 `task-timeout` 和演示 `timeout` 不再包住模型排队过程。已有正式库启用共享限流只需单独补建租约表，无需清库。
 
 ### 7.5 预览第三方依赖构建
 
@@ -416,9 +422,9 @@ component-hub:
 | npm 锁文件（含 npm-shrinkwrap.json） | `npm ci`；无锁文件使用 `npm install` | `npm install --package-lock=false` |
 | pnpm | 有锁文件冻结安装；无锁文件使用 `--no-frozen-lockfile` | `--no-frozen-lockfile` |
 | Yarn 1 / Yarn 2+ | 有锁文件分别使用 `--frozen-lockfile` / `--immutable`；无锁文件正常安装 | Yarn 1 使用 `--pure-lockfile`；Yarn 2+ 非冻结安装 |
-| packageManager / 多种锁文件 | packageManager 优先；声明与锁文件冲突或多锁且未声明时拒绝 | 同左 |
+| packageManager / 多种锁文件 | packageManager 优先；声明与锁文件冲突或多锁且未声明时拒绝 | 多锁未声明时按工作区、现代 Yarn 标记、engines 和稳定优先级自动选择，详见[预览说明](docs/component-preview.md) |
 | frontend 子目录 / workspace | 按源码定位所属 package，在所属 workspace 根安装并从 package 解析依赖 | 同左 |
-| 老配置固定 `npm ci` | 无锁时转换为 `npm install`；命令与仓库包管理器冲突时拒绝 | 转换为非冻结安装，保留受支持参数；建议清空命令并单独配置 registry |
+| 老配置固定安装命令 | 隔离预览忽略旧命令，按仓库选择管理器 | 同左，使用预览设置中的内网镜像 |
 
 包管理器和 Node.js 必须在隔离构建环境预先安装，版本与仓库声明一致；不会自动下载/执行仓库指定的任意工具。同一 workspace 中多个 package 引用同一依赖且解析到同一个真实安装位置时可共享打包产物（包含 hoist、pnpm 符号链接）；实际解析位置不同、Bun、不明确的多锁文件会明确提示，不宣称所有仓库都能直接预览。
 
@@ -426,7 +432,7 @@ component-hub:
 
 ### 锁定压缩包地址返回 404
 
-Yarn 1 的 `--pure-lockfile` 虽然不冻结锁文件，仍会使用有效锁条目中的旧 `resolved` 下载地址。因此关闭严格模式不等于忽略旧 tarball URL。仅在 **非严格 + Yarn 1 + 显式 registry + 压缩包 HTTP 404** 时，安装器会使用同一命令/源/认证配置追加一次 `--no-lockfile` 重试，从该源的包元数据重新解析下载地址，不切换公网、不启用脚本、不改源锁文件。首次输出保存在 `install-original.log`，重试及最终输出保存在 `install.log`；源未显式配置、401/403、网络失败、Yarn 2+/npm 或严格模式不会走此路径。
+管理员可在“系统配置 → 预览设置”配置内网镜像与安装策略。认证与网络白名单请按[生产部署第 7 章](deploy/production/README.md)配置。Vue 2、Vue 3 和 React JSX/TSX 均在服务端独立副本中准备预览。详见[预览实现说明](docs/component-preview.md)。
 
 若重新解析后仍返回 404，说明不能仅靠应用侧重试解决。内网管理员需使用**与服务相同的 registry、账号和 scope 配置**核对包版本元数据及 tarball 是否可下载。例如截图中的 `babel-runtime@6.26.0`：
 
@@ -438,11 +444,11 @@ npm view babel-runtime@6.26.0 dist.tarball --registry=http://你的内网源/
 
 浏览器现在会对缺失运行模块、缺失关联源码和不支持的源码类型明确报错，避免默认导出代理掩盖具名导入，继而出现 `undefined.name` 等二次异常。对于已经构建成功的 CommonJS/UMD UI 包，后端会同时保留原始模块命名空间，前端按需加载并从实际导出对象补齐具名导出，保留 callable default 与显式 ESM 导出优先级；兼容 `module.exports = { Button }` 和 Babel 的“默认安装插件 + 具名组件”形式，不创建不存在的组件。旧产物丢失了命名空间时必须重新解析生成。动态预览/示例的错误携带阶段和入口文件；Vue 自身抛出的数据初始化/渲染错误保留原始消息，不会强行补造 Props、路由或业务数据。
 
-预览部署的 local / prod 和可交付模板使用 `strict-lockfile=false`，允许旧仓库锁文件过期时重新解析依赖。npm 使用 `install --package-lock=false`，Yarn 1 使用 `install --pure-lockfile`（仍复用有效锁项，但不冻结、不写回锁文件），pnpm/Yarn 2+ 使用非冻结安装。安装器备份并恢复安装根目录的清单及锁文件，包括失败/中断后的恢复，保留安装后的 node_modules；恢复失败时不写成功缓存标记并保留原始文件诊断目录。如果 Git 提交在安装期间变化则拒绝覆盖，不通过忽略 Git 脏状态来掩盖竞态。该兼容模式不保证安装版本与源仓库完全相同，预览会明确提示。
+兼容模式按各工程选择包管理器，仅移除隔离副本里的旧锁与包管理器配置，按清单重新解析，实际版本可能与原仓库不同。独立 npm 项目默认按需安装，旧项目缺少间接依赖时可切换完整安装。
 
 框架配置类和未选择环境的公共默认仍保留 `strict-lockfile=true`；需要可复现构建时可显式设回 true。无论哪种策略，均不删除源仓库锁文件、不使用 `--force`、不启用生命周期脚本、不自动更换包管理器；非冻结模式不是生产源码修复，也不能解决私有源缺包、认证、版本不兼容、Vuex/路由/业务接口等问题。
 
-安装缓存签名包含命令、源配置、受控 npm 配置、workspace 子包清单和锁文件；无锁文件安装创建锁文件后记录安装后的状态。失败、中断不写成功标记。同一轮组件解析的样式编译和 JS 打包共享每个安装目录的结果（成功或失败），避免失败后重复安装并回传两份日志；新一轮解析可以重新尝试。安装与每个依赖打包保留最新脱敏诊断日志，目录为 `log-directory/{安装目录哈希}/`；预览提示优先提取致命 npm/Yarn 错误，Node 弃用警告及 `node-sass` 警告保留在完整日志，不再挤掉真正原因。每份标准输出/错误最多保存 8MB，超限明确标记；同一目录/阶段覆盖最新日志，归档失败保留临时目录。
+安装缓存签名包含命令、源配置、受控 npm 配置、workspace 子包清单和锁文件；无锁文件安装创建锁文件后记录安装后的状态。失败、中断不写成功标记。同一轮组件解析的样式编译和 JS 打包共享每个安装目录的结果（成功或失败），避免失败后重复安装并回传两份日志；失败默认缓存 3 分钟，可在预览设置中清除后重新解析。安装与每个依赖打包保留最新脱敏诊断日志，目录为 `log-directory/{安装目录哈希}/`；预览提示优先提取致命 npm/Yarn 错误，Node 弃用警告及 `node-sass` 警告保留在完整日志，不再挤掉真正原因。每份标准输出/错误最多保存 8MB，超限明确标记；同一目录/阶段覆盖最新日志，归档失败保留临时目录。
 
 Yarn 1 报 `Your lockfile needs to be updated, but yarn was run with --frozen-lockfile` 时，配置私有源不会取消严格锁文件校验；该错误也不能证明一定是网络或 node-sass 原生绑定失败。请在内网**源仓库所选分支、所属 package/workspace 根目录**用仓库规定的 Node/Yarn 版本操作，不在 ComponentHub 的扫描缓存目录修锁：
 
@@ -466,7 +472,7 @@ yarn install --frozen-lockfile --ignore-scripts
 建议在低权限构建环境部署受控工具链，不依赖 Vue 2 工程中的旧 `node-sass` 原生绑定。把本仓库 `config/preview-style-tools` 中的 `package.json` 和锁文件复制到 `/opt/preview-style-tools`，按内网实际认证要求准备受控 npm 配置，在该目录执行：
 
 ```bash
-npm ci --ignore-scripts --no-audit --no-fund --registry=http://你的内网源/repository/npm-group/
+npm ci --replace-registry-host=always --include=optional --ignore-scripts --no-audit --no-fund --registry=http://你的内网源/repository/npm-group/
 ```
 
 工具链锁文件不绑定开发者的外网镜像地址，由部署 registry 解析锁定版本。内网源须同步所锁定的 Dart Sass、Less、SFC 解析器及其依赖；认证通过受控 npm 配置提供，勿写入仓库。
@@ -823,7 +829,7 @@ NAMES.DIRECTORY_PATH = (TNSNAMES, EZCONNECT)
 
 ### 保存草稿出现 `CATEGORY_ID` 或 `SYSTEM_ID` 非空错误
 
-说明现有数据库没有执行 `ddl/schema.sql` 中的草稿可空调整语句。执行该脚本后重试。
+说明现有数据库的草稿字段约束与当前结构不一致。对照 `db/oracle/ddl.sql` 在单独维护窗口调整对应列的可空约束；全量建表脚本只用于空库，不要直接在已有正式库中执行。
 
 ### 保存草稿出现 `CK_COMPONENT_TYPE`
 

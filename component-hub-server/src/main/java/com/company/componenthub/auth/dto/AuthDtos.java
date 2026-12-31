@@ -21,6 +21,9 @@ public final class AuthDtos {
      */
     public record LoginRequest(@NotBlank String employeeNo, @NotBlank String password) {
     }
+    public record ChangePasswordRequest(@NotBlank String currentPassword,
+                                         @NotBlank @Size(min=8, max=64) String password,
+                                         @NotBlank String confirmPassword) { }
 
     /**
      * description : 注册请求
@@ -50,7 +53,7 @@ public final class AuthDtos {
      * @param roles 角色
      */
     public record UserProfile(Long id, String employeeNo, String name, Long departmentId,
-                              String departmentName, List<String> roles) {
+                              String departmentName, List<String> roles, boolean passwordChangeRequired) {
     }
 
     /**

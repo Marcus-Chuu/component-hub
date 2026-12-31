@@ -1,6 +1,7 @@
 package com.company.componenthub.ai.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,9 +34,16 @@ final class PreviewInstallPlan {
         if (Files.isRegularFile(root.resolve("pnpm-lock.yaml"))) locked.add("pnpm");
         if (Files.isRegularFile(root.resolve("yarn.lock"))) locked.add("yarn");
         if (manager.isBlank()) {
-            if (locked.size() > 1) throw new IOException("仓库存在多种锁文件，请在 package.json 的 packageManager 明确选择：" + locked);
-            manager = locked.isEmpty() ? (Files.isRegularFile(root.resolve("pnpm-workspace.yaml")) ? "pnpm" : "npm") : locked.getFirst();
-        } else if (!locked.isEmpty() && !locked.contains(manager)) {
+            if (locked.size() > 1) {
+                if (properties.isStrictLockfile()) {
+                    throw new IOException("仓库存在多种锁文件，请在 package.json 的 packageManager 明确选择：" + locked);
+                }
+                manager = selectRelaxedManager(root, manifest, locked, properties.getInstallCommand());
+                LoggerFactory.getLogger(PreviewInstallPlan.class).info("非冻结预览检测到多种锁文件 {}，选择 {}，目录={}", locked, manager, root);
+            } else {
+                manager = locked.isEmpty() ? (Files.isRegularFile(root.resolve("pnpm-workspace.yaml")) ? "pnpm" : "npm") : locked.getFirst();
+            }
+        } else if (properties.isStrictLockfile() && !locked.isEmpty() && !locked.contains(manager)) {
             throw new IOException("packageManager 声明 " + manager + "，但锁文件属于 " + locked + "；请修正仓库配置");
         }
         List<String> command;
@@ -99,6 +107,8 @@ final class PreviewInstallPlan {
         if (!properties.isStrictLockfile() && manager.equals("yarn") && !modernYarn(root, declared)) {
             // Yarn 1 can reuse valid entries and resolve missing ones without writing yarn.lock.
             if (!command.contains("--pure-lockfile")) command.add("--pure-lockfile");
+            // Preview mode only bundles runtime modules; ignore transitive dev tool engine checks such as node-ipc.
+            if (!command.contains("--ignore-engines")) command.add("--ignore-engines");
         }
         // Classic Yarn has a separate registry setting. Do not rely only on npm_config_registry
         // or the Berry-only YARN_NPM_REGISTRY_SERVER environment variable.
@@ -120,6 +130,18 @@ final class PreviewInstallPlan {
         return new Plan(List.copyOf(command), manager);
     }
 
+    /** 非冻结模式仅在有对应锁文件的工具中选择，避免运行时探测和实际安装使用不同的包管理器。 */
+    private static String selectRelaxedManager(Path root, JsonNode manifest, List<String> locked, String custom) throws IOException {
+        List<String> command = splitCommand(custom);
+        if (!command.isEmpty() && locked.contains(managerName(command.getFirst()))) return managerName(command.getFirst());
+        if (locked.contains("pnpm") && Files.isRegularFile(root.resolve("pnpm-workspace.yaml"))) return "pnpm";
+        if (locked.contains("yarn") && modernYarn(root, "")) return "yarn";
+        var engines = locked.stream().filter(name -> manifest.path("engines").hasNonNull(name)).toList();
+        if (engines.size() == 1) return engines.getFirst();
+        // 旧 Vue 工程常同时提交 package-lock.json 和 Yarn 1 锁。无其他线索时按 npm、pnpm、Yarn 排序。
+        return locked.getFirst();
+    }
+
     static boolean npmLock(Path root) {
         return Files.isRegularFile(root.resolve("package-lock.json")) || Files.isRegularFile(root.resolve("npm-shrinkwrap.json"));
     }
@@ -127,7 +149,7 @@ final class PreviewInstallPlan {
     static List<String> retryWithoutClassicYarnLock(List<String> command, boolean strict, String output) {
         if (strict || command.isEmpty() || !managerName(command.getFirst()).equals("yarn")
                 || !command.contains("--pure-lockfile") || command.contains("--no-lockfile")
-                || !hasExplicitRegistry(command)
+                || classicYarnRegistry(command) == null
                 || !PreviewBuildDiagnostics.isTarballNotFound(output)) return List.of();
         var retry = new ArrayList<>(command);
         retry.remove("--pure-lockfile");
@@ -135,19 +157,55 @@ final class PreviewInstallPlan {
         return List.copyOf(retry);
     }
 
-    private static boolean hasExplicitRegistry(List<String> command) {
+    /**
+     * When single-runtime relaxed preview install fails due to Node/engine checks (often from devDependencies),
+     * retry once installing only runtime dependencies. Multi-runtime mode leaves engine signals to the coordinator.
+     */
+    static List<String> retryProductionOnly(List<String> command, boolean strict, PreviewRuntimeContext runtime, String output) {
+        if (strict || runtime != null || command.isEmpty() || !PreviewBuildDiagnostics.isEngineMismatch(output)) {
+            return List.of();
+        }
+        String manager = managerName(command.getFirst());
+        if (manager.isEmpty()) return List.of();
+        if (command.stream().anyMatch(arg -> arg.equals("--production") || arg.startsWith("--production=")
+                || arg.equals("--prod") || arg.equals("--omit=dev") || arg.startsWith("--omit="))) {
+            return List.of();
+        }
+        var retry = new ArrayList<>(command);
+        switch (manager) {
+            case "npm" -> retry.add("--omit=dev");
+            case "pnpm" -> retry.add("--prod");
+            case "yarn" -> {
+                // Modern Yarn install does not accept --production; only classic Yarn (using --pure-lockfile/--frozen-lockfile) does.
+                if (!command.contains("--pure-lockfile") && !command.contains("--no-lockfile") && !command.contains("--ignore-engines")) {
+                    return List.of();
+                }
+                retry.add("--production");
+            }
+            default -> { return List.of(); }
+        }
+        return List.copyOf(retry);
+    }
+
+    /** Read the actual Classic Yarn CLI registry, including custom commands; never guess a fallback source. */
+    static java.net.URI classicYarnRegistry(List<String> command) {
+        if (command.isEmpty() || !managerName(command.getFirst()).equals("yarn")
+                || !command.contains("--pure-lockfile") || command.contains("--no-lockfile")
+                || command.stream().anyMatch(arg -> arg.matches("--(?:frozen-lockfile|immutable)(?:=.*)?"))) return null;
+        java.net.URI registry = null;
         for (int index = 0; index < command.size(); index++) {
             String argument = command.get(index);
             String value = argument.startsWith("--registry=") ? argument.substring("--registry=".length())
                     : argument.equals("--registry") && index + 1 < command.size() ? command.get(index + 1) : "";
-            if (value.isBlank()) continue;
+            if (!argument.startsWith("--registry=") && !argument.equals("--registry")) continue;
             try {
                 var uri = java.net.URI.create(value);
                 if (("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) && uri.getHost() != null
-                        && uri.getUserInfo() == null && uri.getQuery() == null && uri.getFragment() == null) return true;
-            } catch (IllegalArgumentException ignored) { }
+                        && uri.getUserInfo() == null && uri.getQuery() == null && uri.getFragment() == null) registry = uri;
+                else return null;
+            } catch (IllegalArgumentException ignored) { return null; }
         }
-        return false;
+        return registry;
     }
 
     private static boolean modernYarn(Path root, String declared) throws IOException {

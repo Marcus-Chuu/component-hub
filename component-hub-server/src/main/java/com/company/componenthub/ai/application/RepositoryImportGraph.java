@@ -131,8 +131,12 @@ public final class RepositoryImportGraph {
      */
     public static Result resolve(Path workTree, Path entry, int maxContextBytes, String configuredAliases) {
         Path root = workTree.toAbsolutePath().normalize();
+        return resolveWithAliases(root, entry, maxContextBytes, aliases(root, configuredAliases));
+    }
+
+    static Result resolveWithAliases(Path root, Path entry, int maxContextBytes, Map<String, String> aliases) {
+        root = root.toAbsolutePath().normalize();
         Path start = entry.toAbsolutePath().normalize();
-        Map<String, String> aliases = aliases(root, configuredAliases);
         List<String> packaged = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         StringBuilder builder = new StringBuilder();
@@ -150,6 +154,10 @@ public final class RepositoryImportGraph {
             }
             String content;
             try {
+                if (!file.toRealPath().startsWith(root.toRealPath())) {
+                    skipped.add(relative + "（实际路径超出仓库）");
+                    continue;
+                }
                 if (Files.size(file) > MAX_FILE_BYTES) {
                     skipped.add(relative + "（超过 256KB 上限）");
                     continue;
@@ -393,7 +401,7 @@ public final class RepositoryImportGraph {
      */
     private static Map<String, String> bundlerAliases(Path config) {
         LinkedHashMap<String, String> aliases = new LinkedHashMap<>();
-        if (!Files.isRegularFile(config)) return aliases;
+        if (!Files.isRegularFile(config, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return aliases;
         String content;
         try {
             content = Files.readString(config, StandardCharsets.UTF_8);
@@ -444,7 +452,7 @@ public final class RepositoryImportGraph {
      * @return 根节点，解析失败返回空对象
      */
     private static JsonNode readJson(Path config) {
-        if (!Files.isRegularFile(config)) return MAPPER.createObjectNode();
+        if (!Files.isRegularFile(config, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return MAPPER.createObjectNode();
         try {
             String text = Files.readString(config, StandardCharsets.UTF_8);
             return MAPPER.readTree(text);

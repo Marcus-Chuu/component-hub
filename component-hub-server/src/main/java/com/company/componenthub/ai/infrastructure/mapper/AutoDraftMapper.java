@@ -20,13 +20,11 @@ public interface AutoDraftMapper {
      */
     Long findComponentId(@Param("code") String code);
 
-    /**
-     * description : 按组件编码查询现有版本号，用于在库里版本基础上递增
-     *
-     * @param code 组件编码
-     * @return 版本号
-     */
-    String findVersionByCode(@Param("code") String code);
+    /** 在原有乐观锁版本上更新，防止覆盖扫描期间人工保存的内容。 */
+    record DraftVersion(String versionNo, Integer versionLock) {}
+
+    DraftVersion findWritableDraft(@Param("id") Long id, @Param("systemId") Long systemId,
+                                   @Param("userId") Long userId);
 
     /**
      * description : 查询系统最近一次成功扫描的提交号

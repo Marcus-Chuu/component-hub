@@ -157,7 +157,8 @@ async function sfc(job) {
   for (const edit of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, edit.start) + edit.text + source.slice(edit.end)
   return source
 }
-;(async () => {
+module.exports = { compile, input, root, within, dependency }
+if (require.main === module) (async () => {
   for (const job of input.jobs) {
     try {
       const filename = path.resolve(root, job.key)

@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { isCancel } from 'axios'
+import { computed, getCurrentInstance, onMounted, reactive, ref } from 'vue'
 import { IconBox, IconChevronDown, IconChevronRight, IconFolder, IconFolderOpen, IconInfoCircle, IconPlus, IconSearch, IconTrash } from '@tabler/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElOption, ElSelect, ElSkeleton, ElSwitch } from 'element-plus'
 import { adminApi, type CategoryComponent, type CategoryItem } from '../../api/admin'
 import { authApi, type DepartmentItem } from '../../api/auth'
 import { useUserStore } from '../../stores/user'
 
+const loadError = ref('')
+let selection = 0
+const instance = getCurrentInstance()
 const user = useUserStore(); const loading = ref(false); const keyword = ref(''); const categories = ref<CategoryItem[]>([]); const selectedId = ref<number>(); const components = ref<CategoryComponent[]>([]); const departments = ref<DepartmentItem[]>([]); const creating = ref(false); const activeSection = ref<'info' | 'components'>('info'); const deleting = ref(false)
 const isAdmin = computed(() => Boolean(user.profile?.roles.includes('ADMIN')))
 const currentDepartmentName = computed(() => departments.value.find((item) => item.id === form.departmentId)?.name || user.profile?.departmentName || '—')
@@ -13,8 +17,32 @@ const selected = computed(() => categories.value.find((item) => item.id === sele
 const form = reactive({ name: '', code: '', componentType: 'BASE', departmentId: user.profile?.departmentId || 1, sortNo: 10, enabled: true, visible: true, iconName: 'folder', remark: '', versionLock: undefined as number | undefined })
 const base = computed(() => categories.value.filter((item) => item.componentType === 'BASE')); const business = computed(() => categories.value.filter((item) => item.componentType === 'BUSINESS'))
 
-async function load(selectFirst = false) { loading.value = true; try { categories.value = await adminApi.categories(keyword.value || undefined); if ((selectFirst || !selectedId.value) && categories.value.length) await select(categories.value[0]); else if (!categories.value.length) resetDetail() } finally { loading.value = false } }
-async function select(item: CategoryItem) { creating.value = false; selectedId.value = item.id; Object.assign(form, item); components.value = await adminApi.categoryComponents(item.id) }
+async function load(selectFirst = false) {
+  loading.value = true
+  loadError.value = ''
+  try {
+    if (!departments.value.length) departments.value = await authApi.departments()
+    categories.value = await adminApi.categories(keyword.value || undefined)
+    if (!categories.value.length) resetDetail()
+    else if (selectFirst || !categories.value.some(item => item.id === selectedId.value)) await select(categories.value[0])
+  } catch { loadError.value = '分类加载失败，请重试' }
+  finally { loading.value = false }
+}
+
+async function select(item: CategoryItem) {
+  const request = ++selection
+  creating.value = false
+  selectedId.value = item.id
+  Object.assign(form, item)
+  components.value = []
+  loadError.value = ''
+  try {
+    const records = await adminApi.categoryComponents(item.id)
+    if (request === selection && selectedId.value === item.id) components.value = records
+  } catch {
+    if (request === selection && selectedId.value === item.id) loadError.value = '关联组件加载失败，请重试'
+  }
+}
 function resetDetail() { selectedId.value = undefined; components.value = []; Object.assign(form, { name: '', code: '', componentType: 'BASE', departmentId: user.profile?.departmentId || 1, sortNo: 10, enabled: true, visible: true, iconName: 'folder', remark: '', versionLock: undefined }) }
 function startCreate() { creating.value = true; activeSection.value = 'info'; resetDetail() }
 async function save() {
@@ -22,7 +50,7 @@ async function save() {
     const payload = { ...form }
     const result = selectedId.value ? await adminApi.updateCategory(selectedId.value, payload) : await adminApi.createCategory(payload)
     ElMessage.success(selectedId.value ? '分类修改已保存' : '分类已创建'); await load(); await select(result)
-  } catch (error: any) { ElMessage.error(error.response?.data?.message || '保存失败') }
+  } catch (error: any) { if (!isCancel(error)) ElMessage.error(error.response?.data?.message || '保存失败') }
 }
 async function remove() {
   const item = selected.value
@@ -43,18 +71,30 @@ async function remove() {
     selectedId.value = undefined
     await load(true)
   } catch (error: any) {
-    ElMessage.error(error.response?.data?.message || '删除失败')
+    if (!isCancel(error)) ElMessage.error(error.response?.data?.message || '删除失败')
   } finally { deleting.value = false }
 }
-onMounted(async () => { departments.value = await authApi.departments(); await load(true) })
+function createComponentInCategory() {
+  void instance?.proxy?.$router?.push({
+    path: '/admin/components/create',
+    query: {
+      componentType: form.componentType,
+      ...(selectedId.value ? { categoryId: String(selectedId.value) } : {}),
+    },
+  })
+}
+onMounted(() => load(true))
 </script>
 
 <template>
   <div class="category-page admin-page">
-    <header class="admin-page-head"><div><h1>分类管理</h1><p>维护前台文档导航所需的分类名称、层级、排序和可见性。</p></div><button class="primary-button" @click="startCreate"><IconPlus :size="18" />新增分类</button></header>
+    <header class="admin-page-head"><div><div class="breadcrumb"><span>后台管理</span> / <b>分类管理</b></div><h1>分类管理</h1><p>维护前台文档导航所需的分类名称、层级、排序和可见性。</p></div><button class="primary-button" @click="startCreate"><IconPlus :size="18" />新增分类</button></header>
+    <div v-if="loadError" class="admin-error" role="alert">{{ loadError }} <button @click="load(true)">重试</button></div>
     <div class="category-layout">
       <aside class="category-tree editor-panel">
         <label class="category-search"><IconSearch :size="18" /><input v-model="keyword" placeholder="搜索分类名称" @keyup.enter="load()" /></label>
+        <el-skeleton v-if="loading" :rows="4" animated />
+        <p v-else-if="!categories.length && !loadError" class="doc-empty">暂无符合条件的分类</p>
         <section><h2><IconChevronDown :size="16" />基础组件</h2><button v-for="item in base" :key="item.id" :class="{ active: selectedId === item.id }" @click="select(item)"><IconFolderOpen v-if="selectedId === item.id" :size="18" /><IconFolder v-else :size="18" /><span>{{ item.name }}</span><b>{{ item.componentCount }}</b></button></section>
         <section><h2><IconChevronDown :size="16" />业务组件</h2><button v-for="item in business" :key="item.id" :class="{ active: selectedId === item.id }" @click="select(item)"><IconFolderOpen v-if="selectedId === item.id" :size="18" /><IconFolder v-else :size="18" /><span>{{ item.name }}</span><b>{{ item.componentCount }}</b></button></section>
       </aside>
@@ -85,7 +125,7 @@ onMounted(async () => { departments.value = await authApi.departments(); await l
           </template>
 
           <div v-else class="category-components">
-            <div class="panel-title"><div><h2>分类下组件</h2><p>当前分类关联的组件资产</p></div><button class="secondary-button"><IconPlus :size="17" />添加组件</button></div>
+            <div class="panel-title"><div><h2>分类下组件</h2><p>当前分类关联的组件资产</p></div><button type="button" class="secondary-button" @click="createComponentInCategory"><IconPlus :size="17" />添加组件</button></div>
             <div class="component-list"><button v-for="item in components" :key="item.id" @click="$router.push(`/admin/components/${item.id}/edit`)"><strong>{{ item.name }}</strong><span>{{ item.versionNo || '—' }}</span><i :class="item.status.toLowerCase()">{{ item.status === 'PUBLISHED' ? '已发布' : '草稿' }}</i><IconChevronRight :size="17" /></button><p v-if="!components.length">当前分类暂无组件</p></div>
           </div>
         </div>

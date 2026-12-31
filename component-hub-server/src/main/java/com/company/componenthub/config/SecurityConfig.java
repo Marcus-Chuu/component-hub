@@ -36,12 +36,15 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterAfter(new com.company.componenthub.auth.application.PasswordChangeFilter(objectMapper),
+                        org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/public/**", "/api/home/**", "/api/auth/login", "/api/auth/register",
                                 "/actuator/health", "/v3/api-docs/**", "/swagger-ui/**").permitAll()
                         .requestMatchers("/api/auth/profile").authenticated()
                         .requestMatchers("/api/admin/users", "/api/admin/users/**").hasRole("ADMIN")
                         .requestMatchers("/api/admin/options", "/api/admin/options/**").hasRole("ADMIN")
+                        .requestMatchers("/api/admin/preview-settings", "/api/admin/preview-settings/**").hasRole("ADMIN")
                         .requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "MAINTAINER")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2

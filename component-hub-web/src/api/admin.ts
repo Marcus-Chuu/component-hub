@@ -56,6 +56,9 @@ export const adminApi = {
   async checkRepository(id: number) { return (await http.post<ApiResponse<{ available: boolean; message: string; branch: string }>>(`/admin/system-repositories/${id}/check`)).data.data },
   async autoScanSetting() { return (await http.get<ApiResponse<AutoScanSetting>>('/admin/ai/auto-draft')).data.data },
   async updateAutoScanSetting(enabled: boolean) { return (await http.put<ApiResponse<AutoScanSetting>>('/admin/ai/auto-draft', { enabled })).data.data },
+  async updateAutoScanOverwrite(overwrite: 'SKIP' | 'OVERWRITE') {
+    return (await http.put<ApiResponse<AutoScanSetting>>('/admin/ai/auto-draft/overwrite', { overwrite })).data.data
+  },
   async runAutoScan() { return (await http.post<ApiResponse<{ started: boolean; message: string }>>('/admin/ai/auto-draft/run')).data.data },
   async autoScanLogs(pageNo: number, pageSize: number) {
     const page = await http.get<ApiResponse<{ records: AutoScanLog[]; pageNo: number; pageSize: number; total: number }>>('/admin/ai/auto-draft/logs', { params: { pageNo, pageSize } })

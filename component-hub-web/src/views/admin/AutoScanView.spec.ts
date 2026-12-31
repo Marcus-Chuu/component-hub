@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import AutoScanView from './AutoScanView.vue'
 import { adminApi } from '../../api/admin'
 import { PROFILE_STORAGE_KEY } from '../../api/http'
@@ -10,7 +10,7 @@ import { PROFILE_STORAGE_KEY } from '../../api/http'
 vi.mock('../../api/admin', () => ({
   adminApi: {
     autoScanSetting: vi.fn(), updateAutoScanSetting: vi.fn(), runAutoScan: vi.fn(), autoScanLogs: vi.fn(),
-    components: vi.fn(),
+    components: vi.fn(), updateAutoScanOverwrite: vi.fn(),
   },
 }))
 
@@ -96,9 +96,70 @@ describe('auto scan admin view', () => {
     again.unmount()
   })
 
+  it('saves both overwrite choices independently of the timer', async () => {
+    vi.mocked(adminApi.updateAutoScanOverwrite).mockImplementation(async overwrite => ({ ...setting, overwrite }))
+    const wrapper = await mountView()
+    const control = wrapper.get('.scan-overwrite .el-switch')
+    await control.trigger('click')
+    await flushPromises()
+    expect(adminApi.updateAutoScanOverwrite).toHaveBeenCalledWith('OVERWRITE')
+    expect(control.classes()).toContain('is-checked')
+    await control.trigger('click')
+    await flushPromises()
+    expect(adminApi.updateAutoScanOverwrite).toHaveBeenLastCalledWith('SKIP')
+    expect(control.classes()).not.toContain('is-checked')
+    expect(adminApi.updateAutoScanSetting).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the saved policy and explains a failed update', async () => {
+    vi.mocked(adminApi.updateAutoScanOverwrite).mockRejectedValueOnce({ response: { data: { message: '策略保存异常' } } })
+    const wrapper = await mountView()
+    await wrapper.get('.scan-overwrite .el-switch').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.scan-overwrite [role=alert]').text()).toBe('策略保存异常')
+    expect(wrapper.get('.scan-overwrite .el-switch').classes()).not.toContain('is-checked')
+    wrapper.unmount()
+  })
+
+  it('identifies an unchanged repository and locks policy while scanning', async () => {
+    vi.mocked(adminApi.autoScanSetting).mockResolvedValueOnce({ ...setting, running: true })
+    vi.mocked(adminApi.autoScanLogs).mockResolvedValueOnce({
+      records: [{ ...log, status: 'SKIPPED', errorMessage: '无新提交' }], pageNo: 1, pageSize: 10, total: 1,
+    })
+    const wrapper = await mountView()
+    expect(wrapper.get('.scan-overwrite .el-switch').classes()).toContain('is-disabled')
+    expect(wrapper.get('.scan-status').text()).toBe('已跳过')
+    expect(wrapper.get('.scan-error').text()).toBe('无新提交')
+    wrapper.unmount()
+  })
+
+  it('collects results across pages even if the user started from history', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const warning = vi.spyOn(ElMessage, 'warning')
+    const wrapper = await mountView()
+    try {
+      vi.mocked(adminApi.autoScanLogs).mockImplementation(async (pageNo, size) => {
+        const records = size !== 100 ? [log] : pageNo === 1 ? [{ ...log, id: 1002 }]
+          : [{ ...log, id: 1001, status: 'FAILED', systemName: '系统甲', componentCount: 0 }]
+        return { records, pageNo, pageSize: 1, total: 2 }
+      })
+      await wrapper.get('.primary-button').trigger('click')
+      await flushPromises()
+      expect(adminApi.autoScanLogs).toHaveBeenCalledWith(1, 1)
+      await vi.advanceTimersByTimeAsync(5000)
+      await flushPromises()
+      expect(adminApi.autoScanLogs).toHaveBeenCalledWith(2, 100)
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('系统甲扫描失败'))
+    } finally {
+      wrapper.unmount()
+      warning.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('lists draft components with a link into the editor', async () => {
     const wrapper = await mountView()
-    // 自动扫描的草稿没有分类，不会出现在分类管理与组件文档里，必须单独列出来
     expect(adminApi.components).toHaveBeenCalledWith({ status: 'DRAFT' })
     const rows = wrapper.findAll('.scan-draft-row')
     expect(rows).toHaveLength(3)
@@ -128,6 +189,7 @@ describe('auto scan admin view', () => {
     const wrapper = await mountView()
     expect(wrapper.get('.admin-page-head .primary-button').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.scan-switch .el-switch').classes()).toContain('is-disabled')
+    expect(wrapper.get('.scan-overwrite .el-switch').classes()).toContain('is-disabled')
     expect(wrapper.get('.scan-help-warn').text()).toContain('管理员')
     wrapper.unmount()
   })

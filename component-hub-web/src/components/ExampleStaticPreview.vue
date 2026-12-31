@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { IconAlertTriangle, IconRefresh } from '@tabler/icons-vue'
 import type { ComponentExample, ComponentPreview } from '../api/catalog'
 import { previewResolverPrelude } from './previewModuleResolver'
@@ -77,7 +77,7 @@ function postRender() {
     componentCode: props.componentCode,
     entryName: entryName.value,
     componentEntry: props.preview?.entryFile ?? '',
-    componentFiles: JSON.parse(JSON.stringify(props.preview?.files ?? {})),
+    componentFiles: toRaw(props.preview?.files ?? {}),
     vueMajor: vueMajor.value,
   }, '*')
 }
@@ -157,7 +157,10 @@ ${previewRuntimePrelude}
       const options = {
         moduleCache: { ...runtime.moduleCache },
         handleModule: runtime.handleModule,
-        getFile: url => previewResolveModule(files, url, notes),
+        getFile: url => previewResolveModule(files, url, notes, {
+          componentEntry: data.componentEntry,
+          componentCode: data.componentCode,
+        }),
         addStyle: textContent => { const node = document.createElement('style'); node.textContent = textContent; node.setAttribute('data-preview-style', 'sfc'); document.head.appendChild(node); },
         log: (type, ...args) => { if (type === 'error') reportError(args.map(String).join(' ')); },
       };
@@ -220,7 +223,7 @@ watch(vueMajor, () => {
 }, { flush: 'sync' })
 
 watch(
-  () => [props.componentCode, props.example.sourceCode, props.example.framework, props.preview] as const,
+  [() => props.componentCode, () => props.example.sourceCode, () => props.example.framework, () => props.preview],
   () => {
     warning.value = ''
     runtimeNotes.value = []
@@ -235,7 +238,6 @@ watch(
     if (!frameReady.value) return
     postRender()
   },
-  { deep: true },
 )
 
 onBeforeMount(() => window.addEventListener('message', handleFrameMessage))
@@ -250,7 +252,7 @@ onMounted(() => {
     visible.value = true
     observer?.disconnect()
     observer = null
-  }, { rootMargin: '240px' })
+  })
   observer.observe(node)
 })
 onBeforeUnmount(() => {
@@ -265,10 +267,28 @@ onBeforeUnmount(() => {
     <template v-if="runtimeAvailable && visible">
       <iframe :key="vueMajor" ref="iframe" class="example-frame" :style="{ height: `${frameHeight}px`, visibility: status === 'error' ? 'hidden' : 'visible' }" title="示例静态运行效果" sandbox="allow-scripts" :srcdoc="frameDocument" />
       <div v-if="status === 'rendering' || status === 'preparing'" class="example-overlay"><IconRefresh class="spin" :size="17" /><span>正在渲染示例…</span></div>
-      <div v-else-if="status === 'error'" class="example-overlay error"><IconAlertTriangle :size="17" /><span>{{ message || '示例暂不可运行，请参考下方源码。' }}</span><button type="button" @click="postRender"><IconRefresh :size="14" />重试</button></div>
+      <div v-else-if="status === 'error'" class="example-overlay error" role="alert">
+        <div class="example-alert-card">
+          <div class="example-alert-head">
+            <span class="example-alert-icon"><IconAlertTriangle :size="17" /></span>
+            <div class="example-alert-copy">
+              <b>示例暂不可直接运行</b>
+              <p>可切换至「源码」页签参考接入，或展开详情查看原因。</p>
+            </div>
+            <div class="example-alert-actions">
+              <button type="button" class="example-retry-btn" @click="postRender"><IconRefresh :size="14" />重试</button>
+            </div>
+          </div>
+          <details class="example-alert-details">
+            <summary>查看详情</summary>
+            <p>{{ message || '示例暂不可运行，请参考源码接入。' }}</p>
+            <p v-if="runtimeNotes.length" class="example-alert-notes">{{ runtimeNotes.join('；') }}</p>
+          </details>
+        </div>
+      </div>
     </template>
     <p v-else-if="!runtimeAvailable" class="example-unsupported"><IconAlertTriangle :size="17" /><span>{{ message || unsupportedMessage }}</span></p>
     <p v-if="warning && status === 'ready'" class="example-warning"><IconAlertTriangle :size="15" /><span>{{ warning }}</span></p>
-    <p v-if="runtimeNotes.length" class="example-warning"><IconAlertTriangle :size="15" /><span>{{ runtimeNotes.join('；') }}</span></p>
+    <p v-if="runtimeNotes.length && status !== 'error'" class="example-warning"><IconAlertTriangle :size="15" /><span>{{ runtimeNotes.join('；') }}</span></p>
   </div>
 </template>

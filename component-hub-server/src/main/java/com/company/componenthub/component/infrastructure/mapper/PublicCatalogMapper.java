@@ -51,6 +51,7 @@ public interface PublicCatalogMapper extends BaseMapper<ComponentEntity> {
     List<CatalogDtos.ComponentSummary> findComponents(
             @Param("keyword") String keyword,
             @Param("componentType") String componentType,
+            @Param("departmentId") Long departmentId,
             @Param("systemId") Long systemId,
             @Param("categoryId") Long categoryId,
             @Param("offset") int offset,
@@ -61,6 +62,7 @@ public interface PublicCatalogMapper extends BaseMapper<ComponentEntity> {
      *
      * @param keyword 搜索关键字
      * @param componentType 组件类型
+     * @param departmentId 部门主键
      * @param systemId 系统主键
      * @param categoryId 分类主键
      * @return 组件总数
@@ -68,6 +70,7 @@ public interface PublicCatalogMapper extends BaseMapper<ComponentEntity> {
     long countComponents(
             @Param("keyword") String keyword,
             @Param("componentType") String componentType,
+            @Param("departmentId") Long departmentId,
             @Param("systemId") Long systemId,
             @Param("categoryId") Long categoryId);
 

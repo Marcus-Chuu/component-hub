@@ -24,10 +24,10 @@ class ModelCallContextTest {
         };
         RepoFileReader.bind(root);
         try {
-            String source = AiTaskService.generateWithDeadline(gateway, null, "", "", "fixture",
+            String source = com.company.componenthub.ai.model.ModelCalls.generate(gateway, null, "", "", "fixture",
                     System.nanoTime() + Duration.ofSeconds(5).toNanos());
             assertThat(source).contains("source-context");
-            String runtime = AiTaskService.callBeforeDeadline(() -> String.valueOf(RepoFileReader.boundRepository()),
+            String runtime = com.company.componenthub.ai.model.ModelCalls.beforeDeadline(() -> String.valueOf(RepoFileReader.boundRepository()),
                     System.nanoTime() + Duration.ofSeconds(5).toNanos());
             assertThat(runtime).isEqualTo("null");
             assertThat(RepoFileReader.boundRepository()).isEqualTo(root);

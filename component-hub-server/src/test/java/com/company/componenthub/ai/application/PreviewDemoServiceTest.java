@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -67,8 +68,20 @@ class PreviewDemoServiceTest {
         Files.writeString(root.resolve(ENTRY), "<template><button>真实上传组件</button></template>");
     }
 
+    /** 只有真实编译验收依赖本机 Node 和已安装的 Vue 编译器，普通逻辑测试不依赖 npm 工具。 */
+    private static void requiresRealCompiler() {
+        assumeTrue(Files.isRegularFile(Path.of("config/preview-style-tools/node_modules/@vue/compiler-sfc/package.json")),
+                "可选 SFC 编译验收需先在 config/preview-style-tools 安装依赖");
+        String binary = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win") ? "node.exe" : "node";
+        boolean nodeAvailable = java.util.Arrays.stream(System.getenv().getOrDefault("PATH", "")
+                        .split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+                .filter(path -> !path.isBlank()).map(Path::of).anyMatch(path -> Files.isRegularFile(path.resolve(binary)));
+        assumeTrue(nodeAvailable, "可选 SFC 编译验收需要 PATH 中的 Node.js");
+    }
+
     @ParameterizedTest @ValueSource(ints = {2, 3})
     void generatesAndReallyCompilesAnSfcImportingTheActualComponent(int major, @TempDir Path root) throws Exception {
+        requiresRealCompiler();
         prepare(root);
         Files.writeString(root.resolve("package.json"), "{\"dependencies\":{\"vue\":\"^" + major + ".6.0\"}}");
         var bundle = bundle(root);
@@ -95,6 +108,7 @@ class PreviewDemoServiceTest {
 
     @ParameterizedTest @ValueSource(strings = {"external-import", "setup", "broken-template", "missing-protocol", "no-real-target", "fetch", "external-style", "dynamic-import"})
     void rejectsInvalidOutputAndPreservesOriginalPreview(String fault, @TempDir Path root) throws Exception {
+        requiresRealCompiler();
         prepare(root);
         String source = switch (fault) {
             case "external-import" -> DEMO.replace("../src/components/Upload.vue", "unapproved-package");
@@ -135,7 +149,12 @@ class PreviewDemoServiceTest {
         prepare(root);
         var bundle = bundle(root);
         var model = model(DEMO);
-        var service = new PreviewDemoService(new PreviewDemoProperties(), bundle, model, new ProcessPreviewCommandRunner(bundle));
+        // 本用例验证 Java 的数量、大小和文件保护规则，不重复执行 SFC 编译验收。
+        PreviewCommandRunner validator = (command, work, stdin, stdout, stderr, timeout) -> {
+            Files.writeString(stdout, "{\"valid\":true}");
+            return 0;
+        };
+        var service = new PreviewDemoService(new PreviewDemoProperties(), bundle, model, validator);
         var files = new LinkedHashMap<>(preview(3).files());
         for (int n = 0; n < 37; n++) files.put("src/f" + n + ".js", "");
         var original = new CatalogDtos.ComponentPreview(ENTRY, files, "", List.of());
@@ -159,11 +178,19 @@ class PreviewDemoServiceTest {
         var bundle = bundle(root);
         var model = model(DEMO);
         when(model.generatePreviewDemo(anyString(), anyString(), anyString())).thenReturn("not JSON");
-        var service = new PreviewDemoService(new PreviewDemoProperties(), bundle, model, new ProcessPreviewCommandRunner(bundle));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        PreviewCommandRunner missingCompiler = (command, work, stdin, stdout, stderr, timeout) -> {
+            calls.incrementAndGet();
+            Files.writeString(stderr, "Cannot find module '@vue/compiler-sfc'");
+            return 1;
+        };
+        var service = new PreviewDemoService(new PreviewDemoProperties(), bundle, model, missingCompiler);
         assertThat(service.enrich(preview(3), root, root, null).files()).isEqualTo(preview(3).files());
+        assertThat(calls.get()).isZero();
         when(model.generatePreviewDemo(anyString(), anyString(), anyString())).thenReturn(JSON.writeValueAsString(Map.of("source", DEMO, "description", "demo")));
         bundle.setStyleToolDirectory(root.resolve("no-tools").toString());
         assertThat(service.enrich(preview(3), root, root, null).warnings()).anyMatch(w -> w.contains("compiler-sfc"));
+        assertThat(calls.get()).isEqualTo(1);
         assertThat(Files.exists(root.resolve(PreviewDemoService.DIRECTORY))).isFalse();
     }
 

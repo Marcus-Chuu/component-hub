@@ -30,21 +30,28 @@ public final class ComponentFileDetector {
     private static final Set<String> NON_COMPONENT_DIRECTORIES = Set.of(
             "__tests__", "__mocks__", "__snapshots__", "test", "tests", "e2e", "cypress",
             "mock", "mocks", "fixture", "fixtures", "demo", "demos", "example", "examples",
-            "docs", "doc", "playground");
+            "docs", "doc", "playground", "stories", "__stories__", "__fixtures__", "storybook-static");
+
+    private static final List<String> SUPPORTED_EXTENSIONS = List.of(".vue", ".tsx", ".jsx");
 
     /**
      * 明确属于测试或示例的文件后缀
      */
     private static final List<String> EXCLUDED_FILE_SUFFIXES = List.of(
-            ".spec.vue", ".test.vue", ".stories.vue", ".story.vue", ".mock.vue", ".config.vue");
+            ".spec.vue", ".test.vue", ".stories.vue", ".story.vue", ".mock.vue", ".config.vue",
+            ".spec.tsx", ".test.tsx", ".stories.tsx", ".story.tsx", ".mock.tsx", ".config.tsx",
+            ".spec.jsx", ".test.jsx", ".stories.jsx", ".story.jsx", ".mock.jsx", ".config.jsx");
 
     /**
      * 仓库根目录或 src 直属的应用入口文件名
      */
-    private static final Set<String> APPLICATION_ENTRY_NAMES = Set.of("app.vue", "main.vue", "index.vue");
+    private static final Set<String> APPLICATION_ENTRY_NAMES = Set.of(
+            "app.vue", "main.vue", "index.vue",
+            "app.tsx", "main.tsx", "index.tsx",
+            "app.jsx", "main.jsx", "index.jsx");
 
     /**
-     * 组件约定目录：放在这些目录下的 Vue 文件按约定就是组件
+     * 组件约定目录：放在这些目录下的组件源码文件按约定就是组件
      */
     private static final Set<String> COMPONENT_DIRECTORIES = Set.of("components", "widgets", "blocks", "ui");
 
@@ -54,11 +61,42 @@ public final class ComponentFileDetector {
     private static final Pattern TEMPLATE = Pattern.compile("<template[\\s>]", Pattern.CASE_INSENSITIVE);
 
     /**
+     * React JSX 视图标记
+     */
+    private static final Pattern REACT_JSX = Pattern.compile(
+            "</[A-Za-z][\\w.:-]*\\s*>|<[A-Za-z][\\w.:-]*+(?:\\s[^<]{0,4096}?)?/\\s*>|<>|\\b(?:React\\.)?createElement\\s*\\(");
+
+    /**
      * 组件对外接口标记：不在组件目录时以此区分组件与页面
      */
     private static final Pattern COMPONENT_API = Pattern.compile(
             "defineProps|defineEmits|defineExpose|defineSlots|defineOptions|defineModel|<slot|props\\s*:|emits\\s*:",
             Pattern.CASE_INSENSITIVE);
+
+    /**
+     * React 组件接口标记
+     */
+    private static final Pattern REACT_COMPONENT_API = Pattern.compile(
+            "Props\\b|forwardRef|useImperativeHandle|React\\.FC|FC<|\\bmemo\\(|children\\b");
+
+    private static final Pattern HTML_COMMENT = Pattern.compile("(?s)<!--.*?-->");
+    private static final Pattern REACT_EXPORT = Pattern.compile(
+            "\\bexport\\s+(?:default\\b|(?:async\\s+)?(?:function\\s*\\*?|class|const|let|var)\\s+[A-Z_$]|\\{[^}]*\\b[A-Z])"
+            + "|\\b(?:module\\.exports|exports\\.[A-Z]\\w*)\\s*=");
+    private static final Pattern RENDER_FUNCTION = Pattern.compile(
+            "\\brender\\s*(?:\\(|:\\s*(?:function\\b|\\())|\\breturn\\s*\\(\\s*\\)\\s*=>\\s*h\\s*\\(");
+    private static final Pattern ROUTE_FILE = Pattern.compile(
+            "(?:^|/)(?:pages|views|layouts|app)/(?:.*/)?(?:page|layout|loading|error|not-found|_app|_document|.*(?:page|layout))\\.(?:tsx|jsx|vue)$");
+    private static final Pattern NON_RUNTIME = Pattern.compile(
+            "(?s)/\\*.*?\\*/|(?m)^\\h*//[^\\r\\n]*");
+
+    /** 复核只发送固定特征，不将候选源码或注释作为模型指令。 */
+    static String evidence(String path, String content) {
+        boolean vue = path.toLowerCase(Locale.ROOT).endsWith(".vue");
+        boolean api = (vue ? COMPONENT_API : REACT_COMPONENT_API).matcher(content).find();
+        return (vue ? "Vue" : "React") + (inComponentDirectory(path) ? " 组件目录" : " 普通目录")
+                + (api ? " 有组件接口" : "") + (vue && !TEMPLATE.matcher(content).find() ? " 渲染函数" : "");
+    }
 
     private ComponentFileDetector() {
     }
@@ -104,6 +142,20 @@ public final class ComponentFileDetector {
     }
 
     /**
+     * description : 判断文件扩展名是否为受支持的组件源码格式（.vue / .tsx / .jsx）
+     *
+     * @param relativePath 仓库相对路径
+     * @return 是否为受支持的组件文件扩展名
+     */
+    public static boolean hasComponentExtension(String relativePath) {
+        String lower = String.valueOf(relativePath == null ? "" : relativePath).trim().toLowerCase(Locale.ROOT);
+        for (String ext : SUPPORTED_EXTENSIONS) {
+            if (lower.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    /**
      * description : 仅按路径判断是否可能是组件文件，用于避免无谓的文件读取
      *
      * @param relativePath 仓库相对路径
@@ -125,7 +177,23 @@ public final class ComponentFileDetector {
         if (rejection != null) return Decision.no(rejection);
         String text = content == null ? "" : content;
         if (text.isBlank()) return Decision.no("文件内容为空或无法读取");
-        if (!TEMPLATE.matcher(text).find()) return Decision.no("没有 <template>，不是组件模板");
+        String lower = relativePath.replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (!inComponentDirectory(relativePath) && ROUTE_FILE.matcher(lower).find()) {
+            return Decision.no("路由或布局入口，更像页面");
+        }
+        text = HTML_COMMENT.matcher(text).replaceAll(" ");
+        if (lower.endsWith(".tsx") || lower.endsWith(".jsx")) {
+            text = NON_RUNTIME.matcher(text).replaceAll(" ");
+            if (!REACT_EXPORT.matcher(text).find()) return Decision.no("没有可挂载的组件导出");
+            if (!REACT_JSX.matcher(text).find()) return Decision.no("没有 JSX 渲染节点，不是 React 组件");
+            if (!inComponentDirectory(relativePath) && !REACT_COMPONENT_API.matcher(text).find()) {
+                return Decision.no("不在组件目录且缺少 Props/forwardRef 等 React 组件接口，更像页面或普通源码");
+            }
+            return Decision.yes();
+        }
+        if (!TEMPLATE.matcher(text).find() && !(text.contains("<script") && RENDER_FUNCTION.matcher(text).find())) {
+            return Decision.no("没有 <template> 或可识别的渲染函数");
+        }
         if (!inComponentDirectory(relativePath) && !COMPONENT_API.matcher(text).find()) {
             return Decision.no("不在组件目录且没有 defineProps/defineEmits/slot 等组件接口，更像页面或普通源码");
         }
@@ -158,7 +226,7 @@ public final class ComponentFileDetector {
         while (path.startsWith("/")) path = path.substring(1);
         if (path.isEmpty()) return "路径为空";
         String lower = path.toLowerCase(Locale.ROOT);
-        if (!lower.endsWith(".vue")) return "不是 .vue 单文件组件";
+        if (!hasComponentExtension(lower)) return "不是 .vue/.tsx/.jsx 组件源码";
         String[] segments = path.split("/");
         if (segments.length < 2) return "位于仓库根目录，更像示例或应用入口";
         String fileName = segments[segments.length - 1].toLowerCase(Locale.ROOT);
@@ -167,6 +235,9 @@ public final class ComponentFileDetector {
             if (PRUNED_DIRECTORIES.contains(segment) || NON_COMPONENT_DIRECTORIES.contains(segment)) {
                 return "位于 " + segments[index] + " 目录，按仓库约定不作为组件";
             }
+        }
+        if (fileName.matches(".*[.](?:demo|example|cy|e2e|fixture)[.](?:vue|jsx|tsx)")) {
+            return "文件名属于测试或示例文件";
         }
         for (String suffix : EXCLUDED_FILE_SUFFIXES) {
             if (fileName.endsWith(suffix)) return "文件名属于测试或示例文件";

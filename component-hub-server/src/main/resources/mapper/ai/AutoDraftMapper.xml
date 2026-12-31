@@ -9,18 +9,20 @@
          where upper(code) = upper(#{code}) and deleted = 0
     </select>
 
-    <select id="findVersionByCode" resultType="java.lang.String">
-        select version_no
+    <select id="findWritableDraft" resultType="com.company.componenthub.ai.infrastructure.mapper.AutoDraftMapper$DraftVersion">
+        select version_no, version_lock
           from component
-         where upper(code) = upper(#{code}) and deleted = 0
+         where id = #{id} and system_id = #{systemId} and deleted = 0
+           and status = 'DRAFT' and published_at is null and maintainer_name = '系统自动生成'
+           and created_by = #{userId} and updated_by = #{userId}
     </select>
 
     <select id="findLastSuccessCommit" resultType="java.lang.String">
         select commit_id
           from (
-                select commit_id
+                select case when status = 'SUCCESS' then commit_id end as commit_id
                   from auto_draft_log
-                 where system_id = #{systemId} and status = 'SUCCESS'
+                 where system_id = #{systemId} and status != 'SKIPPED'
                  order by id desc
                )
          where rownum = 1
@@ -30,8 +32,8 @@
         insert into auto_draft_log
             (id, system_id, commit_id, status, component_count, skipped_count, error_message, created_by, updated_by)
         values
-            (seq_auto_draft_log.nextval, #{systemId}, #{commitId}, #{status}, #{componentCount},
-             #{skippedCount}, #{errorMessage}, #{userId}, #{userId})
+            (seq_auto_draft_log.nextval, #{systemId}, #{commitId,jdbcType=VARCHAR}, #{status}, #{componentCount},
+             #{skippedCount}, #{errorMessage,jdbcType=VARCHAR}, #{userId}, #{userId})
     </insert>
 
     <sql id="logColumns">

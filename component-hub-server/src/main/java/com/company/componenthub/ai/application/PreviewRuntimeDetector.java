@@ -58,6 +58,17 @@ final class PreviewRuntimeDetector {
         return new CatalogDtos.ComponentPreview(preview.entryFile(), files, preview.defaultSlot(), warnings);
     }
 
+    /** 已确定使用 Vue 2 沙箱时才由其内置的 Vue 2.7 提供组合式 API。 */
+    static boolean isVue2(CatalogDtos.ComponentPreview preview) {
+        String metadata = preview.files().get(FILE);
+        if (metadata == null) return false;
+        try {
+            return JSON.readTree(metadata).path("vueMajor").asInt() == 2;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     private static int installedMajor(PreviewRepositoryLayout.Context context) throws IOException {
         for (Path cursor = context.packageDirectory(); cursor != null && cursor.startsWith(context.repository()); cursor = cursor.getParent()) {
             Path manifest = cursor.resolve("node_modules/vue/package.json");

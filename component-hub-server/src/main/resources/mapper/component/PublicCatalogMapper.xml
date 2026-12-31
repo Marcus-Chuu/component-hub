@@ -11,12 +11,16 @@
 
     <sql id="publicComponentFilters">
         <if test="keyword != null and keyword != ''">
-            and (upper(c.name) like '%' || upper(#{keyword}) || '%'
-                 or upper(c.code) like '%' || upper(#{keyword}) || '%'
-                 or upper(c.search_text) like '%' || upper(#{keyword}) || '%')
+            and (instr(upper(c.name), upper(#{keyword})) > 0
+                 or instr(upper(c.code), upper(#{keyword})) > 0
+                 or instr(translate(upper(c.code), 'x-_ ', 'x'), translate(upper(#{keyword}), 'x-_ ', 'x')) > 0
+                 or instr(upper(c.search_text), upper(#{keyword})) > 0)
         </if>
         <if test="componentType != null and componentType != ''">
             and c.component_type = #{componentType}
+        </if>
+        <if test="departmentId != null">
+            and c.dept_id = #{departmentId}
         </if>
         <if test="systemId != null">
             and c.system_id = #{systemId}
@@ -58,7 +62,19 @@
                           join biz_system bs on bs.id = c.system_id and bs.deleted = 0
                          where c.status = 'PUBLISHED' and c.deleted = 0
                            <include refid="publicComponentFilters"/>
-                         order by c.updated_at desc, c.id desc
+                         order by
+                         <if test="keyword != null and keyword != ''">
+                           case
+                             when upper(c.code) = upper(#{keyword}) or upper(c.name) = upper(#{keyword}) then 0
+                             when translate(upper(c.code), 'x-_ ', 'x') = translate(upper(#{keyword}), 'x-_ ', 'x') then 1
+                             when instr(upper(c.name), upper(#{keyword})) = 1
+                               or instr(translate(upper(c.code), 'x-_ ', 'x'), translate(upper(#{keyword}), 'x-_ ', 'x')) = 1 then 2
+                             when instr(upper(c.name), upper(#{keyword})) > 0
+                               or instr(translate(upper(c.code), 'x-_ ', 'x'), translate(upper(#{keyword}), 'x-_ ', 'x')) > 0 then 3
+                             else 4
+                           end,
+                         </if>
+                         c.updated_at desc, c.id desc
                        ) paged_rows
                  where rownum &lt;= #{offset} + #{pageSize}
                )
@@ -68,6 +84,8 @@
     <select id="countComponents" resultType="long">
         select count(*)
           from component c
+          join component_category cat on cat.id = c.category_id and cat.deleted = 0
+          join biz_system bs on bs.id = c.system_id and bs.deleted = 0
          where c.status = 'PUBLISHED' and c.deleted = 0
            <include refid="publicComponentFilters"/>
     </select>

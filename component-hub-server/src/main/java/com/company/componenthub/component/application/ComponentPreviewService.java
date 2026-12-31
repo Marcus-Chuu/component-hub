@@ -111,9 +111,9 @@ public class ComponentPreviewService {
      */
     private void validate(CatalogDtos.ComponentPreview preview) {
         if (preview.entryFile() == null
-                || !preview.entryFile().toLowerCase().endsWith(".vue")
+                || !preview.entryFile().toLowerCase(java.util.Locale.ROOT).matches(".+\\.(vue|jsx|tsx)")
                 || !preview.files().containsKey(preview.entryFile())) {
-            throw new BusinessException("PREVIEW_ENTRY", "动态预览入口必须是源码包中的 Vue 文件");
+            throw new BusinessException("PREVIEW_ENTRY", "动态预览入口必须是源码包中的 Vue、JSX 或 TSX 文件");
         }
         if (preview.files().size() > MAX_FILES) {
             throw new BusinessException("PREVIEW_FILES", "动态预览关联文件不能超过 " + MAX_FILES + " 个");

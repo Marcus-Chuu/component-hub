@@ -18,7 +18,7 @@ describe('draft preview documentation', () => {
       },
       props: [], events: [], slots: [], methods: [], cssVariables: [], dependencies: [], examples: [],
     } as never)
-    const wrapper = mount(DraftPreviewView)
+    const wrapper = mount(DraftPreviewView, { global: { stubs: { RouterLink: true } } })
     await flushPromises()
     const guides = wrapper.findAll('.markdown-content')
     expect(adminApi.component).toHaveBeenCalledWith(1004)

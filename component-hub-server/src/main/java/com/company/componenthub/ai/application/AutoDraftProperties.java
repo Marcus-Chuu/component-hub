@@ -1,10 +1,16 @@
 package com.company.componenthub.ai.application;
 
+import lombok.Getter;
+import lombok.Setter;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+/** 自动扫描策略。纯访问器由 Lombok 生成，带默认值和范围约束的 setter 保留显式实现。 */
 @Component
 @ConfigurationProperties(prefix = "component-hub.ai.auto-draft")
+@Getter
+@Setter
 public class AutoDraftProperties {
     /**
      * 是否启用自动草稿
@@ -42,52 +48,7 @@ public class AutoDraftProperties {
     private int maxScanResults = 200;
 
     /**
-     * description : 返回是否启用自动草稿
-     *
-     * @return 是否启用
-     */
-    public boolean isEnabled() {
-        return enabled;
-    }
-
-    /**
-     * description : 设置是否启用自动草稿
-     *
-     * @param enabled 是否启用
-     */
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
-    }
-
-    /**
-     * description : 返回调度表达式
-     *
-     * @return Cron
-     */
-    public String getCron() {
-        return cron;
-    }
-
-    /**
-     * description : 设置调度表达式
-     *
-     * @param cron Cron
-     */
-    public void setCron(String cron) {
-        this.cron = cron;
-    }
-
-    /**
-     * description : 返回覆盖策略
-     *
-     * @return 覆盖策略
-     */
-    public OverwritePolicy getOverwrite() {
-        return overwrite;
-    }
-
-    /**
-     * description : 设置覆盖策略
+     * 设置覆盖策略
      *
      * @param overwrite 覆盖策略
      */
@@ -96,16 +57,7 @@ public class AutoDraftProperties {
     }
 
     /**
-     * description : 返回每仓库最大生成数
-     *
-     * @return 最大生成数
-     */
-    public int getMaxComponents() {
-        return maxComponents;
-    }
-
-    /**
-     * description : 设置每仓库最大生成数
+     * 设置每仓库最大生成数
      *
      * @param maxComponents 最大生成数
      */
@@ -114,52 +66,7 @@ public class AutoDraftProperties {
     }
 
     /**
-     * description : 返回模型编码
-     *
-     * @return 模型编码
-     */
-    public String getModel() {
-        return model;
-    }
-
-    /**
-     * description : 设置模型编码
-     *
-     * @param model 模型编码
-     */
-    public void setModel(String model) {
-        this.model = model;
-    }
-
-    /**
-     * description : 返回系统用户主键
-     *
-     * @return 用户主键
-     */
-    public long getSystemUserId() {
-        return systemUserId;
-    }
-
-    /**
-     * description : 设置系统用户主键
-     *
-     * @param systemUserId 用户主键
-     */
-    public void setSystemUserId(long systemUserId) {
-        this.systemUserId = systemUserId;
-    }
-
-    /**
-     * description : 返回最大扫描结果数
-     *
-     * @return 最大结果数
-     */
-    public int getMaxScanResults() {
-        return maxScanResults;
-    }
-
-    /**
-     * description : 设置最大扫描结果数
+     * 设置最大扫描结果数
      *
      * @param maxScanResults 最大结果数
      */

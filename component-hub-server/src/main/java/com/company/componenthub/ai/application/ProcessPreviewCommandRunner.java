@@ -55,9 +55,16 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
         if (!properties.isTrustedBuildEnvironment()) {
             throw new IOException("未配置受信任的隔离构建环境");
         }
-        ProcessBuilder builder = new ProcessBuilder(runtime == null ? command : runtime.command(command));
+        ProcessBuilder builder = new ProcessBuilder(isolatedCommand(command, workDirectory, runtime));
         restrictEnvironment(builder.environment());
         configurePackageEnvironment(builder.environment());
+        if (!properties.getSandboxWrapper().isBlank()) {
+            Path ioDirectory = stdinFile.toAbsolutePath().normalize().getParent();
+            if (!ioDirectory.equals(stdoutFile.toAbsolutePath().normalize().getParent())
+                    || !ioDirectory.equals(stderrFile.toAbsolutePath().normalize().getParent()))
+                throw new IOException("隔离预览的输入输出必须位于同一临时目录");
+            builder.environment().put("COMPONENT_HUB_PREVIEW_IO", ioDirectory.toString());
+        }
         if (runtime != null) runtime.configure(builder.environment());
         builder.directory(workDirectory.toFile());
         builder.redirectInput(ProcessBuilder.Redirect.from(stdinFile.toFile()));
@@ -100,6 +107,18 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
             }
         }
     }
+    List<String> isolatedCommand(List<String> command, Path workDirectory, PreviewRuntimeContext runtime) throws IOException {
+        List<String> selected = runtime == null ? command : runtime.command(command);
+        if (properties.getSandboxWrapper().isBlank()) return selected;
+        Path wrapper = Path.of(properties.getSandboxWrapper());
+        if (!wrapper.isAbsolute() || !java.nio.file.Files.isRegularFile(wrapper) || !java.nio.file.Files.isExecutable(wrapper))
+            throw new IOException("预览沙箱包装器必须是管理员配置的绝对可执行文件路径");
+        var wrapped = new ArrayList<String>();
+        wrapped.add(wrapper.toString());
+        wrapped.add(workDirectory.toAbsolutePath().normalize().toString());
+        wrapped.addAll(selected);
+        return List.copyOf(wrapped);
+    }
     void configurePackageEnvironment(Map<String, String> environment) throws IOException {
         if (!properties.getRegistry().isBlank()) {
             java.net.URI uri;
@@ -110,6 +129,10 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
                 throw new IOException("registry 必须是无认证参数的 http(s) URL；凭据请使用受控配置文件");
             }
             environment.put("npm_config_registry", properties.getRegistry());
+            environment.put("npm_config_replace_registry_host", "always");
+            environment.put("npm_config_audit", "false");
+            environment.put("npm_config_fund", "false");
+            environment.put("npm_config_update_notifier", "false");
             environment.put("YARN_NPM_REGISTRY_SERVER", properties.getRegistry());
         }
         if (!properties.getNpmUserconfig().isBlank()) {
@@ -126,6 +149,9 @@ public class ProcessPreviewCommandRunner implements PreviewCommandRunner {
         environment.put("YARN_NODE_LINKER", "node-modules");
         // CI would otherwise make even a no-lockfile Yarn install immutable. The planner adds --immutable only with a lock.
         environment.put("YARN_ENABLE_IMMUTABLE_INSTALLS", "false");
+        if (!properties.isStrictLockfile()) {
+            environment.put("npm_config_engine_strict", "false");
+        }
         environment.put("CI", "true");
     }
 }

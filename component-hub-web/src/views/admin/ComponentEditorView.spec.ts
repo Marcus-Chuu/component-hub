@@ -111,4 +111,27 @@ describe('component editor delete', () => {
     expect(push).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('adds, templates, reorders and removes code examples cleanly', async () => {
+    const wrapper = await mountEditor()
+    expect(wrapper.find('.example-empty-state').exists()).toBe(true)
+
+    await wrapper.get('.code-editor-panel .panel-title button').trigger('click')
+    expect(wrapper.findAll('.example-editor')).toHaveLength(1)
+    expect(wrapper.get('.example-index-badge').text()).toBe('示例 01')
+
+    await wrapper.get('.code-editor-bar-actions button').trigger('click')
+    expect((wrapper.get('.source-input').element as HTMLTextAreaElement).value).toContain('<MetricCard />')
+
+    await wrapper.get('.code-editor-panel .panel-title button').trigger('click')
+    expect(wrapper.findAll('.example-editor')).toHaveLength(2)
+
+    await wrapper.findAll('.example-editor')[1]!.get('button[aria-label="上移示例"]').trigger('click')
+    expect(wrapper.findAll('.example-editor-title strong').map((item) => item.text())).toEqual(['示例 2', '示例 1'])
+
+    await wrapper.findAll('.example-editor')[0]!.get('button[aria-label="删除示例"]').trigger('click')
+    await wrapper.findAll('.example-editor')[0]!.get('button[aria-label="删除示例"]').trigger('click')
+    expect(wrapper.find('.example-empty-state').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

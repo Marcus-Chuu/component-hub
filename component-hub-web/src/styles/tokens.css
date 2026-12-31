@@ -1,40 +1,159 @@
 :root {
-  --color-primary: #155eef;
-  --color-primary-hover: #004eeb;
-  --color-primary-soft: #eaf1ff;
-  --color-success: #12b76a;
-  --color-warning: #f79009;
-  --color-danger: #f04438;
-  --color-purple: #7a5af8;
-  --text-strong: #172033;
-  --text-main: #344054;
-  --text-muted: #667085;
-  --text-subtle: #98a2b3;
-  --line: #e3e9f2;
-  --line-strong: #d0d8e5;
+  /* Palette & Brand */
+  --color-primary: #3855e8;
+  --color-primary-hover: #2841c4;
+  --color-primary-soft: #eef1ff;
+  --color-primary-border: #d4dbff;
+
+  /* Semantic Status Triplets (Text / Soft Bg / Border / Accent) */
+  --color-success: #067647;
+  --color-success-soft: #ecfdf3;
+  --color-success-border: #abefc6;
+  --color-success-accent: #12b76a;
+
+  --color-warning: #b54708;
+  --color-warning-soft: #fffaeb;
+  --color-warning-border: #fedf89;
+  --color-warning-accent: #f79009;
+
+  --color-danger: #b42318;
+  --color-danger-soft: #fef3f2;
+  --color-danger-border: #fecdca;
+  --color-danger-accent: #f04438;
+
+  --color-purple: #5925dc;
+  --color-purple-soft: #f4f3ff;
+  --color-purple-border: #d9d6fe;
+
+  /* 内网使用本机字体，中文说明与代码共享中文回退字体。 */
+  --font-cjk: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC";
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", var(--font-cjk), sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", "Liberation Mono", "DejaVu Sans Mono", var(--font-cjk), monospace;
+  --size-caption: 13px;
+  --size-body: 14px;
+  --size-reading: 15px;
+  --size-section: 18px;
+  --size-title: 24px;
+  --leading-reading: 1.75;
+  --leading-table: 24px;
+
+  /* Text colors */
+  --text-strong: #1d2538;
+  --text-main: #1d2538;
+  --text-muted: #475467;
+  --text-subtle: #667085;
+  --text-placeholder: #98a2b3;
+
+  /* Surfaces & Borders */
+  --line: #e5e9f0;
+  --line-subtle: #eef2f6;
+  --line-strong: #d0d5dd;
   --surface: #ffffff;
-  --surface-subtle: #f6f8fc;
-  --surface-blue: #f5f8ff;
-  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06);
-  --shadow-md: 0 14px 36px rgba(30, 64, 175, 0.09);
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
+  --surface-subtle: #f9fafb;
+  --surface-hover: #f2f4f7;
+  --surface-canvas: #f6f8fc;
+  --surface-blue: #eef1ff;
+
+  /* Code Surfaces */
+  --code-bg: #f7f9fd;
+  --code-header: #f0f4fa;
+  --code-border: var(--line);
+  --code-text: #24324b;
+  --code-comment: #586a83;
+  --code-tag: #1654b8;
+  --code-attr: #7140ad;
+  --code-string: #087453;
+  --code-keyword: #ae315e;
+  --code-pill-bg: #f2f4f7;
+  --code-pill-border: #e5e9f0;
+
+  /* Elevation & Geometry (4px Grid) */
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-md: 0 4px 12px -2px rgba(16, 24, 40, 0.08), 0 2px 4px -2px rgba(16, 24, 40, 0.04);
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  /* Layout Metrics */
   --page-width: 1480px;
-  --nav-height: 68px;
-  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --nav-height: 64px;
+
+  font-family: var(--font-ui);
   color: var(--text-main);
-  background: var(--surface);
+  background: var(--surface-canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 :root {
+  --el-font-family: var(--font-ui);
+  --el-font-size-base: var(--size-body);
+  --el-font-size-small: var(--size-caption);
   --el-color-primary: var(--color-primary);
-  --el-border-radius-base: 9px;
-  --el-border-color: var(--line);
+  --el-color-primary-light-3: #3b82f6;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: var(--color-primary-soft);
+  --el-color-primary-dark-2: var(--color-primary-hover);
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-color: var(--line-strong);
+  --el-border-color-light: var(--line);
   --el-text-color-primary: var(--text-strong);
   --el-text-color-regular: var(--text-main);
-  --el-text-color-placeholder: var(--text-subtle);
-  --el-fill-color-blank: #fff;
+  --el-text-color-secondary: var(--text-muted);
+  --el-text-color-placeholder: var(--text-placeholder);
+  --el-fill-color-blank: var(--surface);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --surface: #191f2e;
+  --surface-canvas: #101522;
+  --surface-subtle: #1d2536;
+  --surface-hover: #293348;
+  --surface-blue: #202e51;
+  --text-strong: #f1f4fd;
+  --text-main: #e1e8fa;
+  --text-muted: #bcc8df;
+  --text-subtle: #a3b1c9;
+  --text-placeholder: #90a0bc;
+  --line: #303a50;
+  --line-subtle: #283248;
+  --line-strong: #46536e;
+  --color-primary: #9badff;
+  --color-primary-hover: #b7c3ff;
+  --color-primary-border: #465a95;
+  --color-primary-soft: #263459;
+  --color-purple: #c8baff;
+  --color-purple-soft: #32294f;
+  --color-purple-border: #52427f;
+  --color-danger: #ffaca8;
+  --color-danger-soft: #45282e;
+  --color-danger-border: #754448;
+  --color-success: #7ce1b6;
+  --color-success-soft: #18372e;
+  --color-success-border: #2a5d4d;
+  --color-warning: #f5c878;
+  --color-warning-soft: #3b3022;
+  --color-warning-border: #67502d;
+  --code-bg: #0f172a;
+  --code-header: #1e293b;
+  --code-border: #334155;
+  --code-text: #e2e8f0;
+  --code-comment: #9aaac2;
+  --code-tag: #83c5ff;
+  --code-attr: #cdb4ff;
+  --code-string: #a3e5c2;
+  --code-keyword: #ffadac;
+  --code-pill-bg: var(--surface-hover);
+  --code-pill-border: var(--line);
+  --el-bg-color: var(--surface);
+  --el-bg-color-overlay: var(--surface);
+  --el-fill-color-light: var(--surface-hover);
+  --el-color-primary: var(--color-primary);
 }

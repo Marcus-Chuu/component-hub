@@ -13,45 +13,32 @@ import com.company.componenthub.repository.dto.RepositoryDtos;
 import com.company.componenthub.repository.application.RepositoryService;
 import com.company.componenthub.repository.application.RepositoryWorktreeService;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tika.Tika;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.net.URI;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 /**
- * description : AI 组件解析应用服务，编排仓库/文件读取、模型生成、规则兜底和结果持久化
+ * AI 组件解析应用服务，编排仓库/文件读取、模型生成、规则兜底和结果持久化
  */
 @Service
 public class AiTaskService {
@@ -93,9 +80,9 @@ public class AiTaskService {
     private final ModelGateway modelGateway;
 
     /**
-     * 规则解析器
+     * 共享草稿生成流程
      */
-    private final RuleDraftParser ruleParser;
+    private final AiDraftGenerator draftGenerator;
 
     /**
      * 分类服务：把可用分类作为闭集交给模型
@@ -128,11 +115,6 @@ public class AiTaskService {
     private final AiTaskEventPublisher eventPublisher;
 
     /**
-     * 异步执行器
-     */
-    private final Executor executor;
-
-    /**
      * 上下文大小上限（字节）
      */
     private final int maxContextBytes;
@@ -141,9 +123,11 @@ public class AiTaskService {
      * 任务超时时间
      */
     private final Duration taskTimeout;
+    private final AiTaskQueue taskQueue;
+    private final ThreadLocal<String> taskOwner = new ThreadLocal<>();
 
     /**
-     * description : 创建 AI 任务服务并注入任务编排依赖
+     * 创建 AI 任务服务并注入任务编排依赖
      *
      * @param taskMapper 任务数据访问
      * @param currentUser 当前用户
@@ -151,45 +135,44 @@ public class AiTaskService {
      * @param repositoryWorktreeService 仓库工作区服务
      * @param fileService 文件服务
      * @param modelGateway 模型网关
-     * @param ruleParser 规则解析器
+     * @param draftGenerator 共享草稿生成流程
      * @param previewAssembler 预览组装器
      * @param previewBundle 预览依赖打包器
      * @param objectMapper JSON 映射器
      * @param auditService 审计服务
      * @param eventPublisher 事件发布器
-     * @param executor 任务执行器
      * @param maxContextBytes 最大上下文字节数
      * @param taskTimeout 任务超时时长
      */
     public AiTaskService(AiTaskMapper taskMapper, CurrentUser currentUser, RepositoryService repositoryService,
                          RepositoryWorktreeService repositoryWorktreeService, FileObjectService fileService,
-                          ModelGateway modelGateway, RuleDraftParser ruleParser,
+                          ModelGateway modelGateway, AiDraftGenerator draftGenerator,
                           PreviewAssembler previewAssembler, PreviewVendorBundler previewBundle,
                           ObjectMapper objectMapper, AuditService auditService,
                           AiTaskEventPublisher eventPublisher, CategoryService categoryService,
-                         @Qualifier("aiTaskExecutor") Executor executor,
                          @Value("${component-hub.ai.max-context-bytes:2097152}") int maxContextBytes,
-                         @Value("${component-hub.ai.task-timeout:180s}") Duration taskTimeout) {
+                         @Value("${component-hub.ai.task-timeout:180s}") Duration taskTimeout,
+                         AiTaskQueue taskQueue) {
         this.taskMapper = taskMapper;
         this.currentUser = currentUser;
         this.repositoryService = repositoryService;
         this.repositoryWorktreeService = repositoryWorktreeService;
         this.fileService = fileService;
         this.modelGateway = modelGateway;
-        this.ruleParser = ruleParser;
+        this.draftGenerator = draftGenerator;
         this.previewAssembler = previewAssembler;
         this.previewBundle = previewBundle;
         this.objectMapper = objectMapper;
         this.auditService = auditService;
         this.eventPublisher = eventPublisher;
         this.categoryService = categoryService;
-        this.executor = executor;
         this.maxContextBytes = maxContextBytes;
         this.taskTimeout = taskTimeout;
+        this.taskQueue = taskQueue;
     }
 
     /**
-     * description : 查询前端允许选择的模型
+     * 查询前端允许选择的模型
      *
      * @return AI 配置
      */
@@ -197,11 +180,12 @@ public class AiTaskService {
     public AiDtos.AiConfig config() {
         List<AiDtos.ModelOption> models = modelGateway.models().stream()
                 .map(item -> new AiDtos.ModelOption(item.code(), item.name())).toList();
-        return new AiDtos.AiConfig(models, modelGateway.defaultModelName());
+        Duration wait = modelGateway.managesCallLifecycle() ? modelGateway.subscriptionTimeout() : taskTimeout;
+        return new AiDtos.AiConfig(models, modelGateway.defaultModelName(), wait.toSeconds());
     }
 
     /**
-     * description : 创建仓库解析任务并异步执行
+     * 创建仓库解析任务并异步执行
      *
      * @param request 仓库任务参数
      * @return 新任务
@@ -215,7 +199,6 @@ public class AiTaskService {
         Long taskId = insertTask("REPOSITORY", request.systemId(), request.componentType(), request.entryPath(),
                 request.branch() == null || request.branch().isBlank() ? repository.defaultBranch() : request.branch(),
                 request.guidance(), null, modelName, user.id());
-        runAfterCommit(() -> processRepository(taskId, request, repository, modelName, user.id()));
         auditService.success(user.id(), "AI_PARSE_CREATE", "AI_PARSE_TASK", taskId, "REPOSITORY");
         return new AiDtos.TaskCreated(taskId);
     }
@@ -237,18 +220,15 @@ public class AiTaskService {
         String modelName = resolveModel(requestedModel);
         String selectedBranch = branch == null || branch.isBlank() ? repository.defaultBranch() : branch;
         FileObjectService.FileItem stored = fileService.uploadAiSource(file);
-        AiDtos.RepositoryTaskRequest request = new AiDtos.RepositoryTaskRequest(
-                systemId, componentType, selectedBranch, name, guidance, modelName);
         Long taskId = insertTask("REPOSITORY", systemId, componentType, name, selectedBranch,
                 guidance, stored.id(), modelName, user.id());
         // 异步任务读取持久化文件，不持有请求结束后会被清理的 MultipartFile。
-        runAfterCommit(() -> processRepository(taskId, request, repository, modelName, user.id(), stored.id()));
         auditService.success(user.id(), "AI_PARSE_CREATE", "AI_PARSE_TASK", taskId, "REPOSITORY_UPLOAD");
         return new AiDtos.TaskCreated(taskId);
     }
 
     /**
-     * description : 保存上传文件并创建单文件解析任务
+     * 保存上传文件并创建单文件解析任务
      *
      * @param systemId 系统主键
      * @param componentType 组件类型
@@ -266,32 +246,63 @@ public class AiTaskService {
         FileObjectService.FileItem stored = fileService.uploadAiSource(file);
         Long taskId = insertTask("FILE", systemId, componentType, file.getOriginalFilename(), null, guidance,
                 stored.id(), modelName, user.id());
-        runAfterCommit(() -> processFile(taskId, file.getOriginalFilename(), componentType, modelName,
-                guidance, stored.id(), user.id()));
         auditService.success(user.id(), "AI_PARSE_CREATE", "AI_PARSE_TASK", taskId, "FILE");
         return new AiDtos.TaskCreated(taskId);
     }
 
     /**
-     * description : 在当前事务提交后异步执行任务，避免异步线程读到未提交的文件/任务数据
+     * 执行已经从数据库领取的任务，并使用发起者当前的权限检查来源
      *
-     * @param task 待执行任务
+     * @param input 已持久化的任务输入及执行者标识
      */
-    private void runAfterCommit(Runnable task) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    CompletableFuture.runAsync(task, executor);
-                }
-            });
-        } else {
-            CompletableFuture.runAsync(task, executor);
+    public void executeClaimed(AiTaskQueue.Input input) {
+        var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        taskOwner.set(input.owner());
+        try {
+            var user = taskQueue.user(input.userId());
+            var jwt = org.springframework.security.oauth2.jwt.Jwt.withTokenValue("internal-task")
+                    .header("alg", "none").subject(Long.toString(user.id()))
+                    .claim("employeeNo", user.employeeNo()).claim("name", user.name())
+                    .claim("departmentId", user.departmentId()).claim("roles", user.roles()).build();
+            var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+            context.setAuthentication(new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt,
+                    user.roles().stream().map(role -> new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_" + role)).toList()));
+            org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+            repositoryService.assertEnabledSystemScope(input.systemId());
+            if ("FILE".equals(input.sourceType())) {
+                processFile(input.id(), input.entryPath(), input.componentType(), input.modelName(), input.guidance(), input.fileId(), input.userId());
+            } else {
+                var repository = repositoryService.findBySystem(input.systemId());
+                if (!repository.enabled()) throw new BusinessException("REPOSITORY_DISABLED", "系统仓库已停用");
+                processRepository(input.id(), new AiDtos.RepositoryTaskRequest(input.systemId(), input.componentType(),
+                        input.branch(), input.entryPath(), input.guidance(), input.modelName()), repository,
+                        input.modelName(), input.userId(), input.fileId());
+            }
+        } catch (Exception exception) { fail(input.id(), exception); }
+        finally {
+            taskOwner.remove();
+            org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
         }
     }
 
+    /** 查询当前发起者最近的解析记录，列表范围不因管理员身份而扩大。 */
+    @Transactional(readOnly = true)
+    public List<AiDtos.TaskStatus> recent() {
+        return taskMapper.recent(currentUser.required().id()).stream().map(this::toStatus).toList();
+    }
+
+    /** 校验可访问范围后重新排队，旧结果清理及状态竞争由任务队列事务处理。 */
+    @Transactional
+    public AiDtos.TaskCreated retry(Long id) {
+        var user = currentUser.required();
+        assertTaskScope(user, taskRow(id).createdBy());
+        taskQueue.retry(id);
+        auditService.success(user.id(), "AI_PARSE_RETRY", "AI_PARSE_TASK", id, "重新执行已保存的来源");
+        return new AiDtos.TaskCreated(id);
+    }
+
     /**
-     * description : 查询任务状态并校验访问权限
+     * 查询任务状态并校验访问权限
      *
      * @param id 任务主键
      * @return 任务状态
@@ -305,7 +316,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 查询并反序列化任务结果
+     * 查询并反序列化任务结果
      *
      * @param id 任务主键
      * @return 任务结果
@@ -321,7 +332,7 @@ public class AiTaskService {
             AiDtos.ComponentDraft draft = objectMapper.readValue(row.resultJson(), AiDtos.ComponentDraft.class);
             List<String> warnings = row.warningsJson() == null ? List.of() : objectMapper.readValue(
                     row.warningsJson(), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class));
-            return new AiDtos.TaskResult(id, normalizeDraft(draft, task.componentType()), task.sourceType(),
+            return new AiDtos.TaskResult(id, AiDraftCodec.normalizeDraft(draft, task.componentType()), task.sourceType(),
                     row.sourceSummary(), row.confidence() == null ? null : row.confidence().doubleValue(), warnings,
                     row.generationMode(), task.modelName());
         } catch (JsonProcessingException exception) {
@@ -330,7 +341,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 取消待执行或执行中的任务
+     * 取消待执行或执行中的任务
      *
      * @param id 任务主键
      */
@@ -339,23 +350,27 @@ public class AiTaskService {
         CurrentUser.UserIdentity user = currentUser.required();
         AiTaskMapper.AiTaskRow row = taskRow(id);
         assertTaskScope(user, row.createdBy());
-        taskMapper.cancel(id, user.id());
+        if (taskMapper.cancel(id, user.id()) == 0) {
+            if ("CANCELLED".equals(taskMapper.findStatus(id))) return;
+            throw new BusinessException("AI_TASK_409", "任务已结束，无法取消，请刷新任务状态");
+        }
         emit(id, "task-failed", "cancelled", row.progress(), "任务已取消");
         completeEmitters(id);
     }
 
     /**
-     * description : 订阅任务 SSE 事件
+     * 订阅任务 SSE 事件
      *
      * @param id 任务主键
      * @return SSE 连接
      */
     public SseEmitter subscribe(Long id) {
-        return eventPublisher.subscribe(id, status(id), taskTimeout);
+        Duration connectionTimeout = modelGateway.managesCallLifecycle() ? modelGateway.subscriptionTimeout() : taskTimeout;
+        return eventPublisher.subscribe(id, status(id), connectionTimeout);
     }
 
     /**
-     * description : 执行仓库解析主流程
+     * 执行仓库解析主流程
      *
      * @param taskId 任务主键
      * @param request 请求
@@ -363,11 +378,6 @@ public class AiTaskService {
      * @param modelName 模型
      * @param userId 用户主键
      */
-    private void processRepository(Long taskId, AiDtos.RepositoryTaskRequest request,
-                                   RepositoryDtos.RepositoryItem repository, String modelName, Long userId) {
-        processRepository(taskId, request, repository, modelName, userId, null);
-    }
-
     private void processRepository(Long taskId, AiDtos.RepositoryTaskRequest request,
                                    RepositoryDtos.RepositoryItem repository, String modelName, Long userId, Long uploadedFileId) {
         try {
@@ -396,7 +406,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 执行单文件解析主流程
+     * 执行单文件解析主流程
      *
      * @param taskId 任务主键
      * @param sourceName 文件名
@@ -426,7 +436,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 调用模型生成草稿，失败时执行规则解析兜底
+     * 调用模型生成草稿，失败时执行规则解析兜底
      *
      * @param taskId 任务主键
      * @param sourceName 文件名
@@ -440,154 +450,46 @@ public class AiTaskService {
      */
     private void generate(Long taskId, String sourceName, String componentType, String modelName, String guidance,
                           RepositoryImportGraph.Result resolution, Long userId, boolean fileMode, Path workTree) throws Exception {
-        String context = resolution.context();
-        progress(taskId, "ai-generation", 62, "生成结构化组件草稿");
-        log.info("AI 模型生成开始：task={}，来源={}，模型={}，上下文 {} 字符，网关状态={}",
-                taskId, sourceName, modelName, context == null ? 0 : context.length(), modelGateway.check().message());
-        AiDtos.ComponentDraft draft = null;
-        String mode = "MODEL";
-        List<String> warnings = new ArrayList<>();
-        Exception modelFailure = null;
-        long deadlineNanos = System.nanoTime() + taskTimeout.toNanos();
-        for (int attempt = 0; attempt < 2 && draft == null; attempt++) {
-            try {
-                String raw = generateBeforeDeadline(context, categoryGuidance(guidance, componentType), modelName, deadlineNanos);
-                draft = normalizeDraft(readDraft(raw, objectMapper), componentType);
-            } catch (Exception exception) {
-                modelFailure = exception;
-                log.warn("模型调用失败：task={}，模型={}，第 {} 次尝试，异常类型={}，异常信息={}，将重试或规则兜底",
-                        taskId, modelName, attempt + 1, exception.getClass().getSimpleName(), exception.getMessage(), exception);
-                if (attempt == 0 && System.nanoTime() < deadlineNanos) Thread.sleep(1000);
-            }
-        }
-        if (draft == null) {
-            mode = "RULE_FALLBACK";
-            log.warn("模型生成失败，回退规则解析：task={}，失败原因={}",
-                    taskId, modelFailure == null ? "模型未配置" : modelFailure.getMessage());
-            draft = ruleParser.parse(sourceName, componentType, context);
-            warnings.add("模型未配置或调用失败，当前结果由规则解析生成，请完整人工检查。");
-            if (modelFailure != null && modelGateway.check().available()) {
-                warnings.add("模型调用失败，已执行有限重试和密钥切换。");
-            }
-            emit(taskId, "warning", "rule-fallback", 78, warnings.getFirst());
-        }
-        draft = withPreview(draft, previewBundle.enrich(
-                previewAssembler.assemble(sourceName, context, draft, fileMode, resolution.aliases()),
-                workTree, resolution.aliases()));
-        if (draft.preview() != null) warnings.addAll(draft.preview().warnings());
-        if (fileMode) warnings.add("单文件缺少完整依赖上下文，请重点检查类型、事件参数和示例代码。");
-        progress(taskId, "result-validation", 86, "校验并整理生成结果");
-        String resultJson = objectMapper.writeValueAsString(draft);
-        String warningsJson = objectMapper.writeValueAsString(warnings);
-        if (isCancelled(taskId)) return;
-        taskMapper.insertResult(taskId, resultJson,
-                mode.equals("MODEL") ? new BigDecimal("0.92") : new BigDecimal("0.55"), warningsJson, mode, userId);
-        taskMapper.complete(taskId, mode.equals("MODEL") ? modelName : "规则解析", userId);
-        emit(taskId, "task-completed", "completed", 100, "解析完成");
-        auditService.success(userId, "AI_PARSE_COMPLETE", "AI_PARSE_TASK", taskId, mode);
-        completeEmitters(taskId);
-    }
-
-    /**
-     * description : 在任务截止时间内调用模型
-     *
-     * @param context 上下文
-     * @param guidance 引导说明
-     * @param modelName 模型名称
-     * @param deadlineNanos 截止纳秒时间
-     * @return 模型原始响应
-     */
-    private String generateBeforeDeadline(String context, String guidance, String modelName, long deadlineNanos) throws Exception {
-        return generateWithDeadline(modelGateway, context, guidance, modelName, deadlineNanos);
-    }
-
-    /**
-     * description : 使用可取消 Future 执行限时模型调用
-     *
-     * @param gateway 模型网关
-     * @param context 上下文
-     * @param guidance 引导说明
-     * @param modelName 模型名称
-     * @param deadlineNanos 截止纳秒时间
-     * @return 模型原始响应
-     */
-    static String generateWithDeadline(ModelGateway gateway, String context, String guidance, String modelName,
-                                       long deadlineNanos) throws Exception {
-        return generateWithDeadline(gateway, null, context, guidance, modelName, deadlineNanos);
-    }
-
-    /**
-     * description : 使用可取消 Future 执行限时模型调用，可指定系统提示词
-     *
-     * @param gateway 模型网关
-     * @param systemPrompt 系统提示词，null 表示使用网关默认提示词
-     * @param context 上下文
-     * @param guidance 引导说明
-     * @param modelName 模型名称
-     * @param deadlineNanos 截止纳秒时间
-     * @return 模型原始响应
-     */
-    static String generateWithDeadline(ModelGateway gateway, String systemPrompt, String context, String guidance,
-                                       String modelName, long deadlineNanos) throws Exception {
-        Path repository = RepoFileReader.boundRepository();
-        return callBeforeDeadline(() -> {
-            if (repository != null) RepoFileReader.bind(repository);
-            try {
-                return systemPrompt == null ? gateway.generate(context, guidance, modelName)
-                        : gateway.generateWithSystem(systemPrompt, context, guidance, modelName);
-            } finally { RepoFileReader.unbind(); }
-        }, deadlineNanos);
-    }
-
-    static String callBeforeDeadline(java.util.concurrent.Callable<String> call, long deadlineNanos) throws Exception {
-        long remainingNanos = deadlineNanos - System.nanoTime();
-        if (remainingNanos <= 0) throw new TimeoutException("AI 解析总超时");
-        FutureTask<String> future = new FutureTask<>(call);
-        Thread worker = Thread.ofVirtual().name("ai-model-call").start(future);
-        try {
-            return future.get(remainingNanos, TimeUnit.NANOSECONDS);
-        } catch (TimeoutException exception) {
-            future.cancel(true);
-            worker.interrupt();
-            throw exception;
-        } catch (ExecutionException exception) {
-            // 解包 Future 包装，让网络/HTTP/限流等根因（如 “request was interrupted”）直接暴露到上层日志
-            Throwable cause = exception.getCause();
-            if (cause instanceof Exception root) throw root;
-            throw exception;
-        } catch (InterruptedException exception) {
-            future.cancel(true);
-            worker.interrupt();
-            Thread.currentThread().interrupt();
-            throw exception;
+        String owner = taskOwner.get();
+        try (var observer = com.company.componenthub.ai.model.ModelCallProgress.observe((stage, message) -> {
+            if (Thread.currentThread().isInterrupted() || !taskQueue.mutate(taskId, owner,
+                    () -> taskMapper.updateProgress(taskId, stage, 62))) throw new java.util.concurrent.CancellationException();
+            emit(taskId, "stage-progress", stage, 62, message);
+        })) {
+            String context = resolution.context();
+            progress(taskId, "ai-generation", 62, "生成结构化组件草稿");
+            log.info("AI 模型生成开始：task={}，来源={}，模型={}，上下文 {} 字符，网关状态={}",
+                    taskId, sourceName, modelName, context == null ? 0 : context.length(), modelGateway.check().message());
+            var generated = draftGenerator.generate(sourceName, componentType, context,
+                    categoryGuidance(guidance, componentType), modelName, System.nanoTime() + taskTimeout.toNanos());
+            AiDtos.ComponentDraft draft = generated.draft();
+            String mode = generated.mode();
+            List<String> warnings = generated.warnings();
+            if (mode.equals("RULE_FALLBACK")) emit(taskId, "warning", "rule-fallback", 78, warnings.getFirst());
+            draft = AiDraftCodec.withPreview(draft, previewBundle.enrich(
+                    previewAssembler.assemble(sourceName, context, draft, fileMode, resolution.aliases()),
+                    workTree, resolution.aliases()));
+            if (draft.preview() != null) warnings.addAll(draft.preview().warnings());
+            if (fileMode) warnings.add("单文件缺少完整依赖上下文，请重点检查类型、事件参数和示例代码。");
+            progress(taskId, "result-validation", 86, "校验并整理生成结果");
+            String resultJson = objectMapper.writeValueAsString(draft);
+            String warningsJson = objectMapper.writeValueAsString(warnings);
+            if (isCancelled(taskId)) return;
+            String finalMode = mode;
+            if (!taskQueue.mutate(taskId, taskOwner.get(), () -> {
+                taskMapper.insertResult(taskId, resultJson,
+                        finalMode.equals("MODEL") ? new BigDecimal("0.92") : new BigDecimal("0.55"), warningsJson, finalMode, userId);
+                taskMapper.complete(taskId, finalMode.equals("MODEL") ? modelName : "规则解析", userId);
+            })) return;
+            emit(taskId, "task-completed", "completed", 100, "解析完成");
+            auditService.success(userId, "AI_PARSE_COMPLETE", "AI_PARSE_TASK", taskId, mode);
+            completeEmitters(taskId);
         }
     }
 
-    /**
-     * description : 从序列取非空主键并新增 AI 任务
-     *
-     * @param sourceType 来源类型
-     * @param systemId 系统主键
-     * @param componentType 组件类型
-     * @param entryPath 入口路径
-     * @param branch 分支
-     * @param guidance 引导说明
-     * @param fileId 文件主键
-     * @param modelName 模型名称
-     * @param userId 用户主键
-     * @return 新任务主键
-     */
-    private Long insertTask(String sourceType, Long systemId, String componentType, String entryPath,
-                            String branch, String guidance, Long fileId, String modelName, Long userId) {
-        Long id = taskMapper.nextTaskId();
-        if (id == null) throw new IllegalStateException("Oracle AI 任务主键序列未返回值");
-        taskMapper.insertTask(id, sourceType, systemId, componentType, entryPath, branch, guidance, fileId,
-                modelName, userId);
-        return id;
-    }
 
     /**
-     * description : 启动任务并发布开始事件
+     * 启动任务并发布开始事件
      *
      * @param id 任务主键
      * @param stage 阶段
@@ -595,12 +497,23 @@ public class AiTaskService {
      * @param message 消息
      */
     private void start(Long id, String stage, int progress, String message) {
-        taskMapper.start(id, stage, progress);
+        if (isCancelled(id)) throw new BusinessException("AI_CANCELLED", "任务已结束或执行权已失效");
+        if (!taskQueue.mutate(id, taskOwner.get(), () -> taskMapper.updateProgress(id, stage, progress)))
+            throw new BusinessException("AI_CANCELLED", "任务已结束或执行权已失效");
         emit(id, "task-started", stage, progress, message);
     }
 
+    /** 通过 Oracle 序列新增待执行任务，来源文件与任务由调用方事务共同提交。 */
+    private Long insertTask(String sourceType, Long systemId, String componentType, String entryPath,
+                            String branch, String guidance, Long fileId, String modelName, Long userId) {
+        Long id = taskMapper.nextTaskId();
+        if (id == null) throw new IllegalStateException("Oracle AI 任务主键序列未返回值");
+        taskMapper.insertTask(id, sourceType, systemId, componentType, entryPath, branch, guidance, fileId, modelName, userId);
+        return id;
+    }
+
     /**
-     * description : 更新任务进度并发布阶段事件
+     * 更新任务进度并发布阶段事件
      *
      * @param id 任务主键
      * @param stage 阶段
@@ -609,12 +522,13 @@ public class AiTaskService {
      */
     private void progress(Long id, String stage, int progress, String message) {
         if (isCancelled(id)) throw new BusinessException("AI_CANCELLED", "任务已取消");
-        taskMapper.updateProgress(id, stage, progress);
+        if (!taskQueue.mutate(id, taskOwner.get(), () -> taskMapper.updateProgress(id, stage, progress)))
+            throw new BusinessException("AI_CANCELLED", "任务已结束或执行权已失效");
         emit(id, "stage-progress", stage, progress, message);
     }
 
     /**
-     * description : 记录任务失败、审计并关闭 SSE
+     * 记录任务失败、审计并关闭 SSE
      *
      * @param id 任务主键
      * @param exception 异常
@@ -623,12 +537,17 @@ public class AiTaskService {
         if (isCancelled(id)) return;
         String code = exception instanceof BusinessException business ? business.code() : "AI_TASK_FAILED";
         String message = exception instanceof BusinessException ? exception.getMessage() : "解析失败，请检查来源配置后重试";
+        if (exception instanceof com.company.componenthub.ai.model.ModelCallException known) {
+            code = "AI_MODEL_" + known.kind(); message = known.getMessage();
+        }
         if (exception instanceof BusinessException business) {
             log.warn("AI 解析任务 {} 业务失败（code={}）：{}", id, business.code(), business.getMessage());
         } else {
             log.error("AI 解析任务 {} 失败（code={}）：{}", id, code, message, exception);
         }
-        taskMapper.fail(id, code, message);
+        String failureCode = code;
+        String failureMessage = message;
+        if (!taskQueue.mutate(id, taskOwner.get(), () -> taskMapper.fail(id, failureCode, failureMessage))) return;
         Long userId = taskRow(id).createdBy();
         auditService.failed(userId, "AI_PARSE_FAILED", "AI_PARSE_TASK", id, code + ": " + message);
         emit(id, "task-failed", "failed", 100, message);
@@ -636,7 +555,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 保存解析来源摘要和上下文 Hash，主键显式使用 Sequence
+     * 保存解析来源摘要和上下文 Hash，主键显式使用 Sequence
      *
      * @param taskId 任务主键
      * @param summary 摘要
@@ -646,11 +565,13 @@ public class AiTaskService {
      * @param userId 用户主键
      */
     private void saveSource(Long taskId, String summary, String commitId, Long fileId, String context, Long userId) {
-        taskMapper.insertSource(taskId, truncate(summary, 1900), commitId, fileId, sha256(context), userId);
+        if (!taskQueue.mutate(taskId, taskOwner.get(), () ->
+                taskMapper.insertSource(taskId, truncate(summary, 1900), commitId, fileId, sha256(context), userId)))
+            throw new BusinessException("AI_CANCELLED", "任务已结束或执行权已失效");
     }
 
     /**
-     * description : 拉取或复用仓库工作区
+     * 拉取或复用仓库工作区
      *
      * @param taskId 任务主键
      * @param repository 仓库信息
@@ -663,7 +584,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 在仓库安全范围内定位组件入口
+     * 在仓库安全范围内定位组件入口
      *
      * @param workTree 工作目录
      * @param entryPath 入口路径
@@ -683,19 +604,9 @@ public class AiTaskService {
         }
     }
 
+
     /**
-     * description : 读取入口文件及其 import 关联依赖，组装模型上下文与预览源码包
-     *
-     * @param workTree 工作目录
-     * @param entry 入口文件
-     * @param maxContextBytes 最大上下文字节数
-     * @return 模型上下文
-     */
-    static String buildRepositoryContext(Path workTree, Path entry, int maxContextBytes) throws IOException {
-        return RepositoryImportGraph.resolve(workTree, entry, maxContextBytes).context();
-    }
-    /**
-     * description : 读取仓库当前提交号
+     * 读取仓库当前提交号
      *
      * @param workTree 工作目录
      * @return Git 提交号
@@ -705,51 +616,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 清理模型代码块并反序列化组件草稿
-     *
-     * @param raw 原始响应
-     * @param objectMapper JSON 映射器
-     * @return 组件草稿
-     */
-    static AiDtos.ComponentDraft readDraft(String raw, ObjectMapper objectMapper) throws JsonProcessingException {
-        String text = raw == null ? "" : raw.trim();
-        if (text.startsWith("```")) {
-            text = text.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "");
-        }
-        JsonNode root = objectMapper.readTree(text);
-        coerceTextField(root.path("props"), "optionalValues");
-        coerceTextField(root.path("events"), "callbackParams");
-        coerceTextField(root.path("slots"), "slotProps");
-        coerceTextField(root.path("methods"), "methodParams");
-        return objectMapper.treeToValue(root, AiDtos.ComponentDraft.class);
-    }
-
-    /**
-     * description : 将模型返回的数组或对象字段兼容转换成文本
-     *
-     * @param rows 字段节点
-     * @param fieldName 字段名
-     */
-    static void coerceTextField(JsonNode rows, String fieldName) {
-        if (!rows.isArray()) return;
-        for (JsonNode row : rows) {
-            if (!(row instanceof ObjectNode objectRow)) continue;
-            JsonNode value = objectRow.get(fieldName);
-            if (value == null || value.isNull() || value.isTextual()) continue;
-            if (value.isArray()) {
-                List<String> items = new ArrayList<>();
-                for (JsonNode item : value) {
-                    items.add(item.isTextual() ? item.textValue() : item.toString());
-                }
-                objectRow.put(fieldName, String.join(", ", items));
-            } else {
-                objectRow.put(fieldName, value.isValueNode() ? value.asText() : value.toString());
-            }
-        }
-    }
-
-    /**
-     * description : 在用户引导说明后追加数据库里的可选分类，让模型在闭集内给出 categoryName
+     * 在用户引导说明后追加数据库里的可选分类，让模型在闭集内给出 categoryName
      *
      * @param guidance 用户引导说明
      * @param componentType 组件类型
@@ -765,53 +632,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 补齐草稿默认值并约束组件类型
-     *
-     * @param draft 草稿
-     * @param componentType 组件类型
-     * @return 规范化草稿
-     */
-    static AiDtos.ComponentDraft normalizeDraft(AiDtos.ComponentDraft draft, String componentType) {
-        return new AiDtos.ComponentDraft(defaultString(draft.name(), "未命名组件"), defaultString(draft.code(), "Component"),
-                normalizeComponentType(componentType),
-                defaultString(draft.summary(), ""), defaultString(draft.usageGuide(), ""),
-                defaultString(draft.accessibilityGuide(), ""), defaultString(draft.compatibilityGuide(), ""),
-                draft.tags() == null ? List.of() : draft.tags(), draft.props() == null ? List.of() : draft.props(),
-                draft.events() == null ? List.of() : draft.events(), draft.slots() == null ? List.of() : draft.slots(),
-                draft.methods() == null ? List.of() : draft.methods(),
-                draft.cssVariables() == null ? List.of() : draft.cssVariables(),
-                draft.dependencies() == null ? List.of() : draft.dependencies(),
-                draft.examples() == null ? List.of() : draft.examples(), draft.preview(),
-                defaultString(draft.categoryName(), ""));
-    }
-
-    /**
-     * description : 向组件草稿附加动态预览
-     *
-     * @param draft 草稿
-     * @param preview 预览
-     * @return 新草稿
-     */
-    static AiDtos.ComponentDraft withPreview(AiDtos.ComponentDraft draft,
-                                              com.company.componenthub.component.dto.CatalogDtos.ComponentPreview preview) {
-        return new AiDtos.ComponentDraft(draft.name(), draft.code(), draft.componentType(), draft.summary(),
-                draft.usageGuide(), draft.accessibilityGuide(), draft.compatibilityGuide(), draft.tags(), draft.props(),
-                draft.events(), draft.slots(), draft.methods(), draft.cssVariables(), draft.dependencies(),
-                draft.examples(), preview, draft.categoryName());
-    }
-
-    /**
-     * description : 约束组件类型为数据库枚举
-     *
-     * @param componentType 组件类型
-     * @return BASE 或 BUSINESS
-     */
-    static String normalizeComponentType(String componentType) {
-        return "BUSINESS".equalsIgnoreCase(componentType) ? "BUSINESS" : "BASE";
-    }
-
-    /**
-     * description : 校验请求模型是否已配置并启用
+     * 校验请求模型是否已配置并启用
      *
      * @param requestedModel 请求模型
      * @return 模型编码
@@ -825,7 +646,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 查询必须存在的任务
+     * 查询必须存在的任务
      *
      * @param id 任务主键
      * @return 任务投影
@@ -837,7 +658,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 将持久化投影转换为任务状态 DTO
+     * 将持久化投影转换为任务状态 DTO
      *
      * @param row 任务投影
      * @return 任务状态
@@ -849,7 +670,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 校验任务创建人访问范围
+     * 校验任务创建人访问范围
      *
      * @param user 当前用户
      * @param creatorId 创建人主键
@@ -861,18 +682,17 @@ public class AiTaskService {
     }
 
     /**
-     * description : 判断任务是否已取消
+     * 判断任务是否已取消
      *
      * @param id 任务主键
      * @return 判断结果
      */
     private boolean isCancelled(Long id) {
-        String status = taskMapper.findStatus(id);
-        return "CANCELLED".equals(status);
+        return Thread.currentThread().isInterrupted() || !taskQueue.owned(id, taskOwner.get());
     }
 
     /**
-     * description : 发布任务 SSE 事件
+     * 发布任务 SSE 事件
      *
      * @param id 任务主键
      * @param type 事件类型
@@ -885,7 +705,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 完成任务的全部 SSE 连接
+     * 完成任务的全部 SSE 连接
      *
      * @param id 任务主键
      */
@@ -894,7 +714,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 按 UTF-8 字节上限截断文本
+     * 按 UTF-8 字节上限截断文本
      *
      * @param value 文本
      * @param maxBytes 最大字节数
@@ -910,7 +730,7 @@ public class AiTaskService {
     }
 
     /**
-     * description : 计算上下文 SHA-256
+     * 计算上下文 SHA-256
      *
      * @param value 文本
      * @return 十六进制摘要
@@ -921,17 +741,6 @@ public class AiTaskService {
         } catch (Exception exception) {
             throw new IllegalStateException(exception);
         }
-    }
-
-    /**
-     * description : 空白文本使用默认值
-     *
-     * @param value 文本
-     * @param fallback 默认值
-     * @return 处理结果
-     */
-    static String defaultString(String value, String fallback) {
-        return value == null || value.isBlank() ? fallback : value.trim();
     }
 
 }

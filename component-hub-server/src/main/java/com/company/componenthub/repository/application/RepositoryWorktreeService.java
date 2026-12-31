@@ -5,15 +5,15 @@ import com.company.componenthub.repository.dto.RepositoryDtos;
 import com.company.componenthub.repository.infrastructure.mapper.RepositoryMapper;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.transport.CredentialsProvider;
-import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import org.eclipse.jgit.api.errors.TransportException;
+import org.eclipse.jgit.api.MergeCommand;
+import org.eclipse.jgit.lib.Constants;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
-import java.util.stream.Stream;
+import java.util.stream.Collectors;
 
 /**
  * 维护 JGit 仓库缓存目录，供手动 AI 解析任务和自动草稿定时任务共用
@@ -54,31 +54,47 @@ public class RepositoryWorktreeService {
         Path target = repositoryCache.resolve("system-" + repository.systemId()).normalize();
         if (!target.startsWith(repositoryCache)) throw new BusinessException("REPOSITORY_PATH", "仓库缓存路径不安全");
         String branch = requestedBranch == null || requestedBranch.isBlank() ? repository.defaultBranch() : requestedBranch;
-        CredentialsProvider credentials = credentialsProvider(repositoryMapper.findCredentials(repository.systemId()));
-        if (Files.exists(target.resolve(".git"))) {
-            try (Git git = Git.open(target.toFile())) {
-                var status = git.status().call();
-                if (!status.getModified().isEmpty() || !status.getChanged().isEmpty()
-                        || !status.getAdded().isEmpty() || !status.getRemoved().isEmpty()
-                        || !status.getMissing().isEmpty() || !status.getConflicting().isEmpty()) {
-                    throw new BusinessException("REPOSITORY_DIRTY", "仓库扫描缓存存在未提交或冲突的已跟踪文件，已停止同步和扫描，避免混用依赖清单与锁文件；"
-                            + "请在服务器检查缓存目录 " + target + "，不会自动覆盖或删除修改。");
-                }
-                git.checkout().setName(branch).call();
-                var pull = git.pull().setRemoteBranchName(branch);
-                if (credentials != null) pull.setCredentialsProvider(credentials);
-                if (!pull.call().isSuccessful()) {
-                    throw new BusinessException("REPOSITORY_SYNC", "仓库缓存拉取或合并失败，已停止扫描；请检查所选分支和缓存状态，"
-                            + "不能用旧缓存继续生成预览。缓存目录：" + target);
-                }
+        CredentialsProvider credentials = RepositoryGitAccess.provider(repository.repoUrl(),
+                repositoryMapper.findCredentials(repository.systemId()));
+        try {
+            if (Files.exists(target.resolve(".git"))) {
+                update(target, repository.repoUrl(), branch, credentials);
+            } else {
+                // 由 JGit 拒绝非空目录，不删除残留的文件或其他进程的工作区。
+                var clone = Git.cloneRepository().setURI(repository.repoUrl()).setDirectory(target.toFile()).setBranch(branch);
+                if (credentials != null) clone.setCredentialsProvider(credentials);
+                clone.call().close();
             }
-        } else {
-            if (Files.exists(target)) deleteDirectory(target);
-            var clone = Git.cloneRepository().setURI(repository.repoUrl()).setDirectory(target.toFile()).setBranch(branch);
-            if (credentials != null) clone.setCredentialsProvider(credentials);
-            clone.call().close();
+            return target;
+        } catch (TransportException exception) {
+            throw RepositoryGitAccess.failure(repository.repoUrl(), credentials, exception);
         }
-        return target;
+    }
+
+    /** 仅更新与当前配置对应的干净缓存。保留冲突现场，避免向旧地址发送新凭据。 */
+    private void update(Path target, String url, String branch, CredentialsProvider credentials) throws Exception {
+        try (Git git = Git.open(target.toFile())) {
+            String origin = git.getRepository().getConfig().getString("remote", Constants.DEFAULT_REMOTE_NAME, "url");
+            if (!url.equals(origin)) {
+                throw new BusinessException("REPOSITORY_ORIGIN", "缓存远程地址与当前仓库配置不一致。请核对配置，"
+                        + "暂停扫描并备份移走缓存目录后重试：" + target);
+            }
+            var status = git.status().call();
+            var changes = status.getUncommittedChanges();
+            if (!changes.isEmpty()) {
+                String files = changes.stream().sorted().limit(3)
+                        .map(path -> path.replaceAll("\\p{Cntrl}", "?")).collect(Collectors.joining("、"));
+                throw new BusinessException("REPOSITORY_DIRTY", "仓库扫描缓存存在未提交或冲突的已跟踪文件（" + files
+                        + "）。请检查改动，暂停扫描并备份移走缓存目录后重试：" + target);
+            }
+            git.checkout().setName(branch).call();
+            var pull = git.pull().setRemote(Constants.DEFAULT_REMOTE_NAME).setRemoteBranchName(branch)
+                    .setFastForward(MergeCommand.FastForwardMode.FF_ONLY);
+            if (credentials != null) pull.setCredentialsProvider(credentials);
+            if (!pull.call().isSuccessful()) {
+                throw new BusinessException("REPOSITORY_SYNC", "仓库缓存拉取或合并失败，已停止扫描。请检查分支和缓存状态：" + target);
+            }
+        }
     }
 
     /**
@@ -95,28 +111,4 @@ public class RepositoryWorktreeService {
         }
     }
 
-    /**
-     * description : 构造 JGit 认证凭据；无令牌时返回 null 走匿名/SSH 认证
-     *
-     * @param credentials 仓库凭据
-     * @return JGit 凭据
-     */
-    private CredentialsProvider credentialsProvider(RepositoryDtos.Credentials credentials) {
-        if (credentials == null || credentials.accessToken() == null || credentials.accessToken().isBlank()) {
-            return null;
-        }
-        return new UsernamePasswordCredentialsProvider(
-                credentials.username() == null ? "" : credentials.username(), credentials.accessToken());
-    }
-
-    /**
-     * description : 删除校验后的单个仓库缓存目录
-     *
-     * @param root 仓库目录
-     */
-    private void deleteDirectory(Path root) throws IOException {
-        try (Stream<Path> stream = Files.walk(root)) {
-            for (Path path : stream.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
-        }
-    }
 }

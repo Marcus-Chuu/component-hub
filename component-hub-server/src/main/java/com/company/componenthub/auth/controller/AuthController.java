@@ -80,4 +80,12 @@ public class AuthController {
     public ApiResponse<AuthDtos.UserProfile> profile(@AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.success(service.profile(jwt.getClaimAsString("employeeNo")));
     }
+
+    @PostMapping("/password")
+    public ApiResponse<Void> password(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody AuthDtos.ChangePasswordRequest request) {
+        Long id = Long.valueOf(jwt.getSubject());
+        service.changePassword(id, request);
+        auditService.success(id, "CHANGE_PASSWORD", "USER", id, "用户修改本人密码");
+        return ApiResponse.success();
+    }
 }

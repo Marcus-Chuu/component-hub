@@ -18,7 +18,7 @@ class AiTaskServiceJsonTest {
                 {"props":[{"optionalValues":["small","default","large"]}]}
                 """);
 
-        AiTaskService.coerceTextField(root.path("props"), "optionalValues");
+        AiDraftCodec.coerceTextField(root.path("props"), "optionalValues");
 
         assertThat(root.path("props").get(0).path("optionalValues").asText())
                 .isEqualTo("small, default, large");
@@ -30,7 +30,7 @@ class AiTaskServiceJsonTest {
                 {"props":[{"optionalValues":"small | large"}]}
                 """);
 
-        AiTaskService.coerceTextField(root.path("props"), "optionalValues");
+        AiDraftCodec.coerceTextField(root.path("props"), "optionalValues");
 
         assertThat(root.path("props").get(0).path("optionalValues").asText())
                 .isEqualTo("small | large");
@@ -38,8 +38,8 @@ class AiTaskServiceJsonTest {
 
     @Test
     void usesRequestedBusinessTypeAndFallsBackToBase() {
-        assertThat(AiTaskService.normalizeComponentType("business")).isEqualTo("BUSINESS");
-        assertThat(AiTaskService.normalizeComponentType("SELECT")).isEqualTo("BASE");
-        assertThat(AiTaskService.normalizeComponentType(null)).isEqualTo("BASE");
+        assertThat(AiDraftCodec.normalizeComponentType("business")).isEqualTo("BUSINESS");
+        assertThat(AiDraftCodec.normalizeComponentType("SELECT")).isEqualTo("BASE");
+        assertThat(AiDraftCodec.normalizeComponentType(null)).isEqualTo("BASE");
     }
 }

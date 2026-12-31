@@ -59,7 +59,8 @@ public class PreviewDemoService {
             }
             String modelCode = properties.getModel().isBlank() ? model.defaultModelName() : properties.getModel();
             String context = context(preview, layout.packageDirectory(), targetImport, major);
-            String raw = AiTaskService.callBeforeDeadline(() -> model.generatePreviewDemo(prompt, context, modelCode),
+            String raw = model.managesCallLifecycle() ? model.generatePreviewDemo(prompt, context, modelCode)
+                    : com.company.componenthub.ai.model.ModelCalls.beforeDeadline(() -> model.generatePreviewDemo(prompt, context, modelCode),
                     System.nanoTime() + properties.getTimeout().toNanos());
             if (raw == null || raw.length() > MAX_SOURCE_BYTES * 8) throw new IOException("模型响应为空或超出大小限制");
             String json = raw.strip();
@@ -85,11 +86,11 @@ public class PreviewDemoService {
                 Files.copy(resource, validator);
             }
             Path input = temporary.resolve("input.json");
-            String toolDirectory = bundle.getStyleToolDirectory().isBlank() ? "" : Path.of(bundle.getStyleToolDirectory()).toAbsolutePath().normalize().toString();
+            String toolDirectory = bundle.resolvedStyleToolDirectory();
             Files.writeString(input, JSON.writeValueAsString(Map.of("source", source, "targetImport", targetImport,
                     "toolDirectory", toolDirectory, "packageDirectory", layout.packageDirectory().toString())), StandardCharsets.UTF_8);
             List<String> command = List.of(runtime == null ? bundle.getNodeExecutable() : runtime.nodeExecutable(), validator.toString());
-            int exit = runner.run(command, build, input, temporary.resolve("output.json"), temporary.resolve("error.log"), properties.getTimeout(), runtime);
+            int exit = runner.run(command, build, input, temporary.resolve("output.json"), temporary.resolve("error.log"), properties.getValidationTimeout(), runtime);
             String error = PreviewBuildDiagnostics.read(temporary.resolve("error.log"));
             Path log = PreviewBuildDiagnostics.persist(bundle, repository, phase, command, "exit=" + exit, "", error);
             if (exit != 0) throw new IOException(PreviewBuildDiagnostics.summary(error) + "；日志：" + log);

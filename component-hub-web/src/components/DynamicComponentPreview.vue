@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import SourceText from './SourceText.vue'
+import { reactPreviewFrame } from './reactPreviewFrame'
+import { ElInput, ElInputNumber, ElMessage, ElOption, ElSelect, ElSwitch } from 'element-plus'
+import { copyText } from '../utils/clipboard'
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import {
   IconCode,
+  IconCopy,
+  IconAdjustmentsHorizontal,
+  IconMaximize,
+  IconMinimize,
   IconDeviceDesktop,
   IconDeviceMobile,
   IconDeviceTablet,
@@ -28,6 +36,13 @@ const props = defineProps<{
 const iframe = ref<HTMLIFrameElement>()
 const frameReady = ref(false)
 const vueMajor = computed(() => previewVueMajor(props.preview))
+const react = computed(() => /\.(tsx|jsx)$/i.test(props.preview.entryFile))
+const framework = computed(() => react.value ? 'React' : 'Vue ' + (vueMajor.value || '版本待确认'))
+const buildNotes = computed(() => {
+  const notes = [...new Set(props.preview.warnings)]
+  const failure = notes.find(note => /依赖安装(失败|异常|配置错误)|预览构建失败|React 构建失败/.test(note))
+  return failure ? [failure, ...notes.filter(note => note !== failure && !/未在预览沙箱中预置|依赖未构建/.test(note))] : notes
+})
 const demoEntry = computed(() => previewDemoEntry(props.preview))
 const demoSource = computed(() => demoEntry.value ? props.preview.files[demoEntry.value] : '')
 const loading = ref(true)
@@ -39,6 +54,37 @@ const eventLogs = ref<Array<{ name: string; payload: string; time: string }>>([]
 const runtimeNotes = ref<string[]>([])
 const viewport = ref<'desktop' | 'tablet' | 'mobile'>('desktop')
 const activePanel = ref<'preview' | 'code'>('preview')
+
+const panel = ref<HTMLElement>()
+const showControls = ref(true)
+const adjustable = computed(() => props.attributes.length > 0 || Object.keys(slotValues.value).length > 0)
+const fullScreen = ref(false)
+const showDemo = ref(true)
+const controlErrors = ref<Record<string, string>>({})
+const frameVersion = ref(0)
+const timeoutMessage = '预览加载超时，请重新载入。若仍无法显示，请检查预览资源与构建日志。'
+let timeout: number | undefined
+
+function trackLoad() {
+  window.clearTimeout(timeout)
+  timeout = window.setTimeout(() => {
+    if (loading.value) {
+      loading.value = false
+      runtimeError.value = timeoutMessage
+    }
+  }, 20000)
+}
+
+function syncFullscreen() {
+  fullScreen.value = Boolean(panel.value && document.fullscreenElement === panel.value)
+}
+
+async function toggleFullscreen() {
+  try {
+    if (fullScreen.value) await document.exitFullscreen()
+    else await panel.value?.requestFullscreen()
+  } catch { ElMessage.warning('浏览器未允许全屏，请使用顶部的仅看详情') }
+}
 
 const viewportWidth = computed(() => ({ desktop: '100%', tablet: '768px', mobile: '390px' })[viewport.value])
 /** 外框高度跟随组件内容，超出上限时才在框内滚动 */
@@ -54,16 +100,22 @@ const editedSlots = new Set<string>()
 function optionsFor(attribute: PreviewAttribute) {
   const raw = attribute.optionalValues?.trim()
   if (!raw) return []
-  return raw.replace(/^\[|\]$/g, '').split(/[,|]/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  if (raw.startsWith('[')) {
+    try {
+      const items: unknown = JSON.parse(raw)
+      if (Array.isArray(items) && items.every(value => ['number', 'string', 'boolean'].includes(typeof value))) return items.map(String)
+    } catch { /* 兼容手工录入的非 JSON 列表 */ }
+  }
+  return raw.replace(/^\[|\]$/g, '').split(/[,|，]|\s+\/\s+/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
 }
 
 function controlKind(attribute: PreviewAttribute) {
   const type = attribute.dataType.toLowerCase()
   const name = attribute.name.toLowerCase()
   const timeContext = `${props.componentCode} ${attribute.description ?? ''}`.toLowerCase()
-  if (optionsFor(attribute).length) return 'select'
   if ((type.includes('boolean') || type === 'bool') && !type.includes('string')) return 'boolean'
-  if ((type.includes('number') || type.includes('integer')) && !type.includes('string')) return 'number'
+  if (optionsFor(attribute).length) return 'select'
+  if ((type.includes('number') || type === 'integer') && !type.includes('string')) return 'number'
   if (type.includes('[]') || type.includes('array') || type.includes('object') || type.includes('record')) return 'json'
   if (type.includes('string') && ['modelvalue', 'value', 'min', 'max'].includes(name) && (timeContext.includes('time') || timeContext.includes('时间'))) return 'time'
   if (name.includes('color')) return 'color'
@@ -80,7 +132,7 @@ function initialValue(attribute: PreviewAttribute): unknown {
   const normalized = stripQuotes(raw).toLowerCase()
   if (normalized === 'null') return null
   if (normalized === 'undefined') return undefined
-  if (kind === 'boolean') return raw.toLowerCase() === 'true'
+  if (kind === 'boolean') return normalized === 'true'
   if (kind === 'number') return raw === '' || Number.isNaN(Number(raw)) ? 0 : Number(raw)
   if (kind === 'select') return stripQuotes(raw) || optionsFor(attribute)[0]
   if (kind === 'json') {
@@ -96,6 +148,7 @@ function initialValue(attribute: PreviewAttribute): unknown {
 }
 
 function resetControls() {
+  controlErrors.value = {}
   const nextProps: Record<string, unknown> = {}
   const nextJson: Record<string, string> = {}
   for (const attribute of props.attributes) {
@@ -119,9 +172,9 @@ function resetControls() {
 function updateJson(name: string) {
   try {
     runtimeProps.value[name] = JSON.parse(jsonValues.value[name] || 'null')
-    runtimeError.value = ''
+    delete controlErrors.value[name]
   } catch {
-    runtimeError.value = `${name} 不是有效的 JSON，已保留上一次可用值。`
+    controlErrors.value[name] = `${name} 不是有效的 JSON，已保留上一次可用值。`
   }
 }
 
@@ -134,6 +187,7 @@ let renderKey = ''
 function postRender(forceReload = false) {
   if (!frameReady.value || !iframe.value?.contentWindow) return
   loading.value = true
+  trackLoad()
   const renderId = ++renderSeq
   // 源码包可能包含服务端打包的第三方依赖（数 MB），只在需要重新编译时才随消息下发
   const needsSource = forceReload || renderKey !== sourceKey.value
@@ -143,7 +197,13 @@ function postRender(forceReload = false) {
     renderId,
     sourceKey: sourceKey.value,
     forceReload,
-    preview: needsSource ? serializable(props.preview) : undefined,
+    // postMessage 会执行结构化克隆，源码字典只含字符串，无需先序列化再解析整包。
+    preview: needsSource ? {
+      entryFile: props.preview.entryFile,
+      files: toRaw(props.preview.files),
+      warnings: toRaw(props.preview.warnings),
+      defaultSlot: props.preview.defaultSlot,
+    } : undefined,
     componentProps: serializable(runtimeProps.value),
     demoEntry: demoEntry.value,
     demoProps: serializable(Object.fromEntries(Object.entries(runtimeProps.value).filter(([name]) => editedProps.has(name)))),
@@ -156,8 +216,23 @@ function postRender(forceReload = false) {
 }
 
 function refreshPreview() {
+  // 未收到握手或框架加载失败时需要重建 iframe，单纯发送消息无法恢复。
+  const rebuild = !frameReady.value || Boolean(runtimeError.value)
   runtimeError.value = ''
-  postRender(true)
+  if (rebuild) {
+    frameReady.value = false
+    loading.value = true
+    frameVersion.value++
+    trackLoad()
+  } else postRender(true)
+}
+
+// 部分 Vue 2 组件会在收到 props 时再次发出等值数组，避免跨窗口反复回写。
+function syncModel(name: string, value: unknown) {
+  const previous = runtimeProps.value[name]
+  if (Object.is(previous, value)) return
+  if (value && typeof value === 'object' && JSON.stringify(previous) === JSON.stringify(value)) return
+  runtimeProps.value[name] = value
 }
 
 function handleFrameMessage(event: MessageEvent) {
@@ -180,29 +255,53 @@ function handleFrameMessage(event: MessageEvent) {
   } else if (event.data.type === 'event' && event.data.renderId === renderSeq) {
     eventLogs.value.unshift({ name: event.data.name, payload: event.data.payload || '—', time: new Date().toLocaleTimeString('zh-CN', { hour12: false }) })
     eventLogs.value = eventLogs.value.slice(0, 100)
-    if (event.data.name?.startsWith('update:')) runtimeProps.value[event.data.name.slice(7)] = event.data.value
-    if (event.data.modelProp && Object.hasOwn(runtimeProps.value, event.data.modelProp)) runtimeProps.value[event.data.modelProp] = event.data.value
+    if (event.data.name?.startsWith('update:')) syncModel(event.data.name.slice(7), event.data.value)
+    if (event.data.modelProp && Object.hasOwn(runtimeProps.value, event.data.modelProp)) syncModel(event.data.modelProp, event.data.value)
   }
 }
 
-function displayValue(value: unknown) {
-  if (value === undefined) return 'undefined'
-  if (value === null) return 'null'
-  if (typeof value === 'string') return `'${value.replace(/'/g, "\\'")}'`
-  return JSON.stringify(value) ?? String(value)
+function escapeAttribute(value: string) {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
+}
+
+// 插槽输入在预览中是纯文本，复制后也不能将其解释为模板或表达式。
+function slotText(value: string) {
+  if (!value.includes('{{')) return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  const literal = JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('&', '\\u0026').replaceAll('}', '\\u007d')
+  return '{{ ' + literal + ' }}'
 }
 
 const usageCode = computed(() => {
+  if (react.value) {
+    const attrs = Object.entries(runtimeProps.value).map(([name, value]) => name + '={' + JSON.stringify(value) + '}')
+    const tag = '<' + props.componentCode + (attrs.length ? ' ' + attrs.join(' ') : '')
+    const children = slotValues.value.default
+    return children && runtimeProps.value.children === undefined
+      ? tag + '>{' + JSON.stringify(children) + '}</' + props.componentCode + '>'
+      : tag + ' />'
+  }
   const lines = Object.entries(runtimeProps.value).map(([name, value]) => {
-    if (typeof value === 'string') return `  ${name}="${value}"`
-    return `  :${name}="${displayValue(value).replace(/"([^\"]+)":/g, '$1:')}"`
+    if (typeof value === 'string') return `  ${name}="${escapeAttribute(value)}"`
+    return `  :${name}="${escapeAttribute(JSON.stringify(value) ?? 'undefined')}"`
   })
   const listeners = props.events.slice(0, 4).map((event) => `  @${event.name}="handle${event.name.split(/[-:]/).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('')}"`)
-  const defaultSlot = slotValues.value.default
-  return `<${props.componentCode}\n${[...lines, ...listeners].join('\n')}\n>${defaultSlot ? `\n  ${defaultSlot}\n` : ''}</${props.componentCode}>`
+  const bindings = [...lines, ...listeners]
+  const tag = '<' + props.componentCode + (bindings.length ? '\n' + bindings.join('\n') + '\n' : '')
+  const content: string[] = []
+  for (const [name, value] of Object.entries(slotValues.value)) {
+    if (!value) continue
+    if (name === 'default') content.push('  ' + slotText(value))
+    else if (/^[\w-]+$/.test(name)) {
+      const binding = vueMajor.value === 2 ? 'slot="' + name + '"' : '#' + name
+      content.push('  <template ' + binding + '>' + slotText(value) + '</template>')
+    }
+  }
+  if (!content.length) return tag + (bindings.length ? '/>' : ' />')
+  return tag + '>\n' + content.join('\n') + '\n</' + props.componentCode + '>'
 })
 
 const frameDocument = computed(() => {
+  if (react.value) return reactPreviewFrame
   const origin = window.location.origin.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
   return `<!doctype html>
 <html><head><meta charset="UTF-8">
@@ -353,7 +452,7 @@ ${previewRuntimePrelude}
 <\/script></body></html>`
 })
 
-watch(vueMajor, () => {
+watch(framework, () => {
   frameReady.value = false
   loading.value = true
   runtimeError.value = ''
@@ -361,66 +460,106 @@ watch(vueMajor, () => {
   renderSeq++
 }, { flush: 'sync' })
 
-watch(() => [props.componentCode, props.preview], () => {
+watch([() => props.componentCode, () => props.preview], () => {
   sourceVersion.value++
   runtimeNotes.value = []
+  controlErrors.value = {}
+  showDemo.value = true
+  trackLoad()
   nextTick(() => postRender(true))
-}, { deep: true })
+})
 watch(() => [props.componentCode, props.attributes, props.slots], resetControls, { deep: true })
-watch(runtimeProps, () => {
+watch([runtimeProps, slotValues], () => {
   for (const [name, value] of Object.entries(runtimeProps.value)) {
     if (JSON.stringify(value) !== JSON.stringify(initialProps[name])) editedProps.add(name)
   }
-  postRender()
-}, { deep: true })
-watch(slotValues, () => {
   for (const [name, value] of Object.entries(slotValues.value)) if (value !== initialSlots[name]) editedSlots.add(name)
   postRender()
 }, { deep: true })
 onBeforeMount(() => window.addEventListener('message', handleFrameMessage))
-onMounted(() => resetControls())
-onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
+onMounted(() => {
+  resetControls()
+  if (loading.value) trackLoad()
+  document.addEventListener('fullscreenchange', syncFullscreen)
+})
+onBeforeUnmount(() => {
+  window.clearTimeout(timeout)
+  window.removeEventListener('message', handleFrameMessage)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+})
+const currentCode = computed(() => showDemo.value && demoSource.value ? demoSource.value : usageCode.value)
+async function copyPreviewCode(currentTab = true) {
+  if (await copyText(currentTab ? currentCode.value : usageCode.value)) ElMessage.success('使用代码已复制')
+  else ElMessage.warning('复制失败，请手动选择代码')
+}
 </script>
 
 <template>
-  <section class="live-preview-card">
+  <section ref="panel" class="live-preview-card">
     <header class="live-preview-head">
-      <div><span><IconPlayerPlay :size="17" />LIVE PREVIEW</span><h2>动态预览</h2><p>调整参数即可查看真实组件的运行效果，交互事件会记录在下方。</p></div>
-      <div class="preview-tabs"><button :class="{ active: activePanel === 'preview' }" @click="activePanel = 'preview'"><IconPlayerPlay :size="15" />预览</button><button :class="{ active: activePanel === 'code' }" @click="activePanel = 'code'"><IconCode :size="15" />代码</button></div>
+      <div class="preview-tabs">
+        <button :aria-pressed="activePanel === 'preview'" :class="{ active: activePanel === 'preview' }" @click="activePanel = 'preview'"><IconPlayerPlay :size="15" />预览</button>
+        <button :aria-pressed="activePanel === 'code'" :class="{ active: activePanel === 'code' }" @click="activePanel = 'code'"><IconCode :size="15" />代码</button>
+      </div>
+      <div class="stage-actions">
+        <button v-if="adjustable && activePanel === 'preview'" :aria-expanded="showControls" :title="showControls ? '收起参数' : '展开参数'" @click="showControls = !showControls"><IconAdjustmentsHorizontal :size="17" />参数</button>
+        <button v-if="activePanel === 'preview'" title="复制当前参数对应的使用代码" aria-label="复制用法" @click="copyPreviewCode(false)"><IconCopy :size="16" /><span>复制用法</span></button>
+        <button :title="fullScreen ? '退出全屏' : '全屏预览'" :aria-label="fullScreen ? '退出全屏' : '全屏预览'" @click="toggleFullscreen">
+          <IconMinimize v-if="fullScreen" :size="17" /><IconMaximize v-else :size="17" />
+        </button>
+      </div>
     </header>
 
-    <div v-if="preview.warnings.length" class="preview-warning"><b>预览范围提示</b><span>{{ preview.warnings.join('；') }}</span></div>
+    <details v-if="buildNotes.length" class="preview-notes">
+      <summary>构建提示 · {{ buildNotes.length }} 项<span>{{ buildNotes[0] }}</span></summary>
+      <ul><li v-for="note in buildNotes" :key="note">{{ note }}</li></ul>
+    </details>
     <div v-if="runtimeNotes.length" class="preview-warning"><b>运行期降级</b><span>{{ runtimeNotes.join('；') }}</span></div>
     <div v-if="demoEntry" class="preview-warning"><b>组件演示</b><span>示例页引用真实组件并提供演示数据；修改参数会覆盖对应值，上传等请求在示例中模拟。</span></div>
 
-    <div v-if="activePanel === 'preview'" class="live-preview-workbench">
+    <div v-show="activePanel === 'preview'" class="live-preview-workbench" :class="{ 'stage-only': !adjustable || !showControls }">
       <div class="preview-stage-column">
         <div class="preview-toolbar">
           <div><button title="桌面宽度" aria-label="桌面宽度" :class="{ active: viewport === 'desktop' }" @click="viewport = 'desktop'"><IconDeviceDesktop :size="17" /></button><button title="平板宽度" aria-label="平板宽度" :class="{ active: viewport === 'tablet' }" @click="viewport = 'tablet'"><IconDeviceTablet :size="17" /></button><button title="手机宽度" aria-label="手机宽度" :class="{ active: viewport === 'mobile' }" @click="viewport = 'mobile'"><IconDeviceMobile :size="17" /></button></div>
           <button class="refresh-preview" @click="refreshPreview"><IconRefresh :size="16" />重新载入</button>
         </div>
-        <div class="preview-stage">
+        <div class="preview-stage" :class="{ failed: runtimeError }">
           <div class="preview-frame-shell" :style="{ width: viewportWidth, height: `${frameHeight}px` }">
-            <iframe :key="vueMajor" ref="iframe" title="组件动态预览" sandbox="allow-scripts" :srcdoc="frameDocument" />
+            <iframe :key="framework + frameVersion" ref="iframe" title="组件动态预览" sandbox="allow-scripts" :srcdoc="frameDocument" />
             <div v-if="loading" class="preview-loading"><IconRefresh class="spin" :size="22" /><span>正在编译组件…</span></div>
           </div>
         </div>
-        <div v-if="runtimeError" class="preview-error"><b>预览暂不可用</b><span>{{ runtimeError }}</span></div>
+        <div v-if="runtimeError" class="preview-error" role="alert">
+          <div class="preview-error-head">
+            <div class="preview-error-copy">
+              <b>预览暂不可用</b>
+              <span>动态示例未能运行。你可以继续阅读用法、查看示例源码，或展开维护诊断排查。</span>
+            </div>
+            <button type="button" class="preview-error-action" @click="activePanel = 'code'">查看使用代码</button>
+          </div>
+          <details class="preview-error-details">
+            <summary>查看维护诊断</summary>
+            <p>组件 {{ componentCode }} · {{ framework }}</p>
+            <p>入口 {{ preview.entryFile }}</p>
+            <p>{{ runtimeError }}</p>
+          </details>
+        </div>
       </div>
 
-      <aside class="preview-controls">
-        <div class="preview-controls-title"><div><b>参数配置</b><span>{{ attributes.length }} 个 Attributes</span></div><button title="恢复默认参数" @click="resetControls"><IconRefresh :size="15" /></button></div>
+      <aside v-if="adjustable" v-show="showControls" class="preview-controls">
+        <div class="preview-controls-title"><div><b>参数配置</b><span>{{ attributes.length }} 项</span></div><button title="恢复默认参数" @click="resetControls"><IconRefresh :size="15" /></button></div>
         <div v-if="attributes.length" class="preview-control-list">
           <label v-for="attribute in attributes" :key="attribute.id ?? attribute.name">
             <span><b>{{ attribute.name }}</b><code>{{ attribute.dataType }}</code></span>
-            <el-switch v-if="controlKind(attribute) === 'boolean'" v-model="runtimeProps[attribute.name]" />
+            <el-switch v-if="controlKind(attribute) === 'boolean'" v-model="runtimeProps[attribute.name] as boolean" />
             <el-input-number v-else-if="controlKind(attribute) === 'number'" v-model="runtimeProps[attribute.name] as number" controls-position="right" />
-            <el-select v-else-if="controlKind(attribute) === 'select'" v-model="runtimeProps[attribute.name]"><el-option v-for="option in optionsFor(attribute)" :key="option" :label="option" :value="option" /></el-select>
+            <el-select v-else-if="controlKind(attribute) === 'select'" v-model="runtimeProps[attribute.name] as string"><el-option v-for="option in optionsFor(attribute)" :key="option" :label="option" :value="option" /></el-select>
             <input v-else-if="controlKind(attribute) === 'time'" v-model="runtimeProps[attribute.name] as string" class="preview-native-control" type="time" />
             <input v-else-if="controlKind(attribute) === 'color'" v-model="runtimeProps[attribute.name] as string" type="color" />
             <textarea v-else-if="controlKind(attribute) === 'json'" v-model="jsonValues[attribute.name]" rows="4" spellcheck="false" @change="updateJson(attribute.name)" />
             <el-input v-else v-model="runtimeProps[attribute.name] as string" clearable />
-            <small>{{ attribute.description || '暂无参数说明' }}</small>
+            <small v-if="controlErrors[attribute.name]" role="alert" class="field-issue">{{ controlErrors[attribute.name] }}</small>
+            <small v-else>{{ attribute.description || '暂无参数说明' }}</small>
           </label>
         </div>
         <p v-else class="preview-control-empty">当前组件没有可调 Attributes。</p>
@@ -428,12 +567,56 @@ onBeforeUnmount(() => window.removeEventListener('message', handleFrameMessage))
       </aside>
     </div>
 
-    <div v-else class="preview-code-panel"><div><span><IconCode :size="16" />{{ demoEntry ? '模型生成的组件演示 SFC' : '当前参数对应的使用代码' }}</span></div><pre><code>{{ demoSource || usageCode }}</code></pre></div>
+    <div v-if="activePanel === 'code'" class="preview-code-panel">
+      <div>
+        <span><IconCode :size="16" />{{ showDemo && demoEntry ? '组件演示 SFC' : '当前参数用法' }}</span>
+        <button v-if="demoEntry" class="copy-preview" @click="showDemo = !showDemo">{{ showDemo ? '查看当前用法' : '查看完整演示' }}</button>
+        <button class="copy-preview" type="button" @click="copyPreviewCode()"><IconCopy :size="15" />复制</button>
+      </div>
+      <pre><SourceText :source="currentCode" /></pre>
+    </div>
 
-    <section class="preview-events">
-      <header><div><b>事件日志</b><span>操作预览组件后可在这里核对 Events 参数</span></div><button :disabled="!eventLogs.length" @click="eventLogs = []"><IconTrash :size="15" />清空</button></header>
+    <section v-if="events.length || eventLogs.length" class="preview-events">
+      <header><div><b>事件日志</b><span>{{ eventLogs.length }} 条记录</span></div><button :disabled="!eventLogs.length" @click="eventLogs = []"><IconTrash :size="15" />清空</button></header>
       <div v-if="eventLogs.length" class="preview-event-list"><span v-for="(item, index) in eventLogs.slice(0, 8)" :key="`${item.time}-${index}`"><time>{{ item.time }}</time><code>{{ item.name }}</code><em>{{ item.payload }}</em></span></div>
       <p v-else>等待组件触发事件…</p>
     </section>
   </section>
 </template>
+
+<style scoped>
+.live-preview-card { margin-top: 16px; box-shadow: none; }
+.live-preview-head { min-height: 52px; flex-direction: row; align-items: center; padding: 9px 12px; gap: 6px; }
+.stage-actions { display: flex; align-items: center; gap: 4px; }
+.stage-actions button { display: inline-flex; align-items: center; gap: 6px; background: none; color: var(--text-muted); font-size: 14px; border: none; border-radius: 6px; padding: 7px 9px; cursor: pointer; }
+.stage-actions button:is(:hover,[aria-expanded=true]) { background: var(--color-primary-soft); color: var(--color-primary); }
+.live-preview-workbench { min-height: 0; }
+.stage-only { grid-template-columns: minmax(0,1fr) !important; }
+.stage-only .preview-stage-column { border: 0; }
+.preview-stage { min-height: 0; padding: 12px; background: radial-gradient(var(--line-strong) 0.7px, transparent 0.8px) 0 0 / 14px 14px var(--surface-subtle); }
+.preview-stage.failed { height: 0; padding: 0; overflow: hidden; }
+.preview-frame-shell { border-color: var(--line); }
+.preview-loading { background: var(--surface); }
+.preview-controls-title > div { display: flex; align-items: baseline; gap: 8px; }
+.preview-controls-title b, .preview-control-list label > span b { font-size: 14px; }
+.preview-control-list small.field-issue { color: var(--color-danger); }
+.preview-notes { padding: 10px 14px; background: var(--color-warning-soft); color: var(--color-warning); overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; }
+.preview-notes summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preview-notes summary span { margin-left: 14px; }
+.preview-notes ul { padding: 8px 0 0 20px; }
+.preview-notes[open] summary span { display: none; }
+.live-preview-card:fullscreen { margin: 0; padding: 12px; overflow: auto; }
+.live-preview-card:fullscreen .preview-stage { min-height: calc(100dvh - 200px); align-items: center; }
+.live-preview-card:fullscreen .preview-controls { max-height: calc(100dvh - 100px); }
+.live-preview-card:fullscreen .preview-frame-shell { min-height: 65dvh; }
+@media (min-width: 1181px) {
+  .live-preview-workbench:not(.stage-only) { grid-template-columns: minmax(0,1fr) clamp(220px,18vw,300px); }
+}
+@media (max-width: 600px) {
+  .stage-actions button { gap: 3px; padding: 6px; font-size: 13px; }
+  .stage-actions span { display: none; }
+  .live-preview-head { padding: 8px; flex-wrap: wrap; }
+  .preview-stage { padding: 6px; }
+  .preview-tabs button { padding-inline: 7px; }
+}
+</style>

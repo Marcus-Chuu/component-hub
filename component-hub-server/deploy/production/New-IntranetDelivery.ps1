@@ -1,4 +1,4 @@
-[CmdletBinding(SupportsShouldProcess)]
+﻿[CmdletBinding(SupportsShouldProcess)]
 param([string]$OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
@@ -38,17 +38,42 @@ Assert-CurrentArtifact (Join-Path $taskDist 'index.html') @(
 $taskFiles = @(
     'component-hub-server\target\component-hub-server-0.1.0-SNAPSHOT.jar',
     'component-hub-server\docs\component-preview.md',
+    'component-hub-server\docs\系统使用手册.md',
+    'component-hub-server\docs\开发体验评审.md',
+    'component-hub-server\docs\系统使用手册.pdf',
+    'component-hub-server\docs\images\guide\login.png',
+    'component-hub-server\docs\images\guide\library.png',
+    'component-hub-server\docs\images\guide\library-detail.png',
+    'component-hub-server\docs\images\guide\component-finder.png',
+    'component-hub-server\docs\images\guide\preview-code.png',
+    'component-hub-server\docs\images\guide\example.png',
+    'component-hub-server\docs\images\guide\admin.png',
+    'component-hub-server\docs\images\guide\editor.png',
+    'component-hub-server\docs\images\guide\ai-import.png',
+    'component-hub-server\docs\images\guide\ai-progress.png',
+    'component-hub-server\docs\images\guide\auto-scan.png',
+    'component-hub-server\docs\images\guide\preview-settings.png',
+    'component-hub-server\docs\reliability.md',
+    'component-hub-server\docs\refactoring.md',
     'component-hub-server\docs\user-management.md',
     'component-hub-server\docs\file-layout.md',
     'component-hub-server\config\preview-style-tools\package.json',
-    'component-hub-server\config\preview-style-tools\package-lock.json'
+    'component-hub-server\config\preview-style-tools\package-lock.json',
+    'component-hub-server\db\oracle\README.md',
+    'component-hub-server\db\oracle\rollback.sql',
+    'component-hub-server\db\oracle\ddl.sql',
+    'component-hub-server\db\oracle\dml_prod.sql',
+    'component-hub-server\db\oracle\clear.sql',
+    'component-hub-server\deploy\production\prepare-reliability.sql',
+    'component-hub-server\deploy\production\prepare-auto-scan.sql',
+    'component-hub-server\deploy\production\preview-sandbox.sh',
+    'component-hub-server\config\model-execution.example.properties'
 )
 $taskFiles += Get-ChildItem -LiteralPath (Join-Path $taskServer 'config') -File -Filter '*.example.yml' |
     ForEach-Object { $_.FullName.Substring($taskWorkspace.Length + 1) }
-$taskFiles += Get-ChildItem -LiteralPath (Join-Path $taskServer 'db\oracle\ddl') -File -Filter '*.sql' |
-    ForEach-Object { $_.FullName.Substring($taskWorkspace.Length + 1) }
 $taskFiles += @('README.md', 'application-prod.example.yml', 'component-hub.service', 'nginx.conf',
-    'GeneratePasswordHash.java', 'reset-production-data.sql', 'initialize-production.sql', 'verify-production.sql',
+    'start.sh', 'component-hub.logrotate',
+    'GeneratePasswordHash.java',
     'New-IntranetDelivery.ps1') | ForEach-Object { 'component-hub-server\deploy\production\' + $_ }
 $taskFiles += Get-ChildItem -LiteralPath $taskDist -File -Recurse |
     ForEach-Object { $_.FullName.Substring($taskWorkspace.Length + 1) }

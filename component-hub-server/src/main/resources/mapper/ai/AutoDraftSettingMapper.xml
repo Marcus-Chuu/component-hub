@@ -9,6 +9,16 @@
          where id = 1
     </select>
 
+    <select id="findOverwrite" resultType="java.lang.String">
+        select overwrite_policy from auto_draft_setting where id = 1
+    </select>
+
+    <update id="updateOverwrite">
+        update auto_draft_setting
+           set overwrite_policy = #{policy}, updated_by = #{userId}, updated_at = systimestamp
+         where id = 1
+    </update>
+
     <insert id="seed">
         insert into auto_draft_setting (id, enabled, created_by, updated_by)
         values (1, #{enabled}, #{userId}, #{userId})

@@ -76,7 +76,19 @@ final class PreviewRuntimeWorkspace implements AutoCloseable {
     }
 
     Lease select(PreviewRuntimeContext runtime) throws IOException {
-        String key = sourceKey + "-" + hash(runtime.fingerprint());
+        return select(runtime.fingerprint());
+    }
+
+    @FunctionalInterface
+    interface Initializer { void prepare(Path copy) throws IOException; }
+
+    private Lease select(String fingerprint) throws IOException {
+        return select(fingerprint, copy -> {});
+    }
+
+    /** 准备成功才发布可复用的工作目录，失败后不留下被部分修改的清单或锁文件。 */
+    Lease select(String fingerprint, Initializer initializer) throws IOException {
+        String key = hash(sourceKey + "-" + fingerprint);
         Path lockDirectory = Files.createDirectories(cache.resolve("locks"));
         Path lockFile = lockDirectory.resolve(key + ".lock");
         if (Files.isSymbolicLink(lockDirectory) || Files.isSymbolicLink(lockFile)) throw new IOException("运行环境锁目录不能为链接");
@@ -93,6 +105,7 @@ final class PreviewRuntimeWorkspace implements AutoCloseable {
                 Path staging = Files.createTempDirectory(cache, "prepare-");
                 try {
                     copyAndHash(snapshot, Files.createDirectory(staging.resolve("repository")));
+                    initializer.prepare(staging.resolve("repository"));
                     Files.move(staging, target);
                 } finally { if (Files.exists(staging)) PreviewDependencyInstaller.deleteQuietly(staging); }
             }

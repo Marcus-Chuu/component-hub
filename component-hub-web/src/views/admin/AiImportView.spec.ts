@@ -7,12 +7,13 @@ import AiImportView from './AiImportView.vue'
 import { adminApi } from '../../api/admin'
 import { aiApi } from '../../api/ai'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 vi.mock('../../api/admin', () => ({ adminApi: { systems: vi.fn(), repositories: vi.fn() } }))
 vi.mock('../../api/ai', () => ({
   aiApi: {
     config: vi.fn(), createRepository: vi.fn(), createRepositoryUpload: vi.fn(), createFile: vi.fn(),
-    stream: vi.fn(), status: vi.fn(), result: vi.fn(), cancel: vi.fn(),
+    stream: vi.fn(), status: vi.fn(), result: vi.fn(), cancel: vi.fn(), recent: vi.fn(), retry: vi.fn(),
   },
 }))
 
@@ -29,6 +30,8 @@ async function selectFile(wrapper: ReturnType<typeof mountView>, file?: File) {
 describe('AI import file upload', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    route.query = {}
+    vi.mocked(aiApi.recent).mockResolvedValue([])
     vi.mocked(adminApi.systems).mockResolvedValue({ items: [{ id: 1, name: '组件系统' }] } as never)
     vi.mocked(adminApi.repositories).mockResolvedValue([
       { id: 1, systemId: 1, enabled: true, repoUrl: 'https://git.example/ui.git', defaultBranch: 'main' },
@@ -49,7 +52,7 @@ describe('AI import file upload', () => {
     vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
   })
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
   it('defaults to click upload even when the selected system has a repository', async () => {
     const wrapper = mountView()
@@ -58,6 +61,37 @@ describe('AI import file upload', () => {
     expect(wrapper.find('input[placeholder="src/components/Button/index.vue"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('点击上传组件文件')
     expect(wrapper.text()).not.toContain('当前系统没有可用仓库')
+    wrapper.unmount()
+  })
+
+  it('keeps file parsing available when repository configuration fails', async () => {
+    vi.mocked(adminApi.repositories).mockRejectedValue(new Error('unavailable'))
+    const wrapper = mountView(); await flushPromises()
+    expect(wrapper.text()).toContain('仓库配置加载失败，仍可使用单文件上传')
+    await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    expect(aiApi.createFile).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('can resume a completed task from its URL without uploading again', async () => {
+    route.query = { taskId: '23' }
+    const wrapper = mountView(); await flushPromises()
+    expect(aiApi.status).toHaveBeenCalledWith(23)
+    expect(aiApi.result).toHaveBeenCalledWith(23)
+    expect(aiApi.createFile).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('解析结果')
+    wrapper.unmount()
+  })
+
+  it('makes a failed model configuration visible and reloadable', async () => {
+    vi.mocked(aiApi.config).mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = mountView(); await flushPromises()
+    expect(wrapper.text()).toContain('模型列表加载失败，请重试')
+    expect(wrapper.get('.ai-actions .primary-button').attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(item => item.text() === '重新加载配置')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('模型列表加载失败，请重试')
     wrapper.unmount()
   })
 
@@ -128,6 +162,99 @@ describe('AI import file upload', () => {
     await flushPromises()
     expect(ElMessage.error).toHaveBeenCalledWith('仓库解析请选择 Vue / TS / JS / JSON / MD / TXT 文件')
     expect(aiApi.createRepositoryUpload).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps queue status and progress when heartbeat events have a null percentage', async () => {
+    let complete!: () => void
+    vi.mocked(aiApi.stream).mockImplementation(async (_id, onEvent) => {
+      onEvent({ type: 'stage-progress', stage: 'model-queued', progress: 62, message: '模型正在排队' })
+      onEvent({ type: 'heartbeat', stage: 'heartbeat', progress: null, message: '连接正常' })
+      await new Promise<void>(resolve => { complete = resolve })
+    })
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('.task-phases [aria-current="step"]').text()).toContain('模型生成')
+    expect(wrapper.get('.ai-progress-panel').text()).toContain('62%')
+    expect(wrapper.get('.ai-progress-panel').text()).toContain('模型正在排队')
+    expect(wrapper.get('.ai-progress-panel').text()).not.toContain('连接正常')
+    complete(); await flushPromises(); wrapper.unmount()
+  })
+
+  it('falls back from an idle stream and retries transient status errors without resubmission', async () => {
+    vi.mocked(aiApi.stream).mockImplementation(async (_, __, signal) => {
+      await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('idle'))))
+    })
+    vi.mocked(aiApi.status).mockRejectedValueOnce({ response: { status: 503 } })
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    vi.useFakeTimers()
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(47000); await flushPromises()
+    expect(aiApi.createFile).toHaveBeenCalledTimes(1)
+    expect(aiApi.status).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('解析结果')
+    wrapper.unmount()
+  })
+
+  it('continues status polling beyond the old three minute limit for a slow queued model', async () => {
+    vi.mocked(aiApi.config).mockResolvedValue({ models: [{ code: 'deepseek-flash', name: 'Flash' }], defaultModel: 'deepseek-flash', maxWaitSeconds: 600 })
+    vi.mocked(aiApi.stream).mockRejectedValue(new Error('connection closed'))
+    let queries = 0
+    vi.mocked(aiApi.status).mockImplementation(async () => ++queries <= 70
+      ? { id: 23, status: 'RUNNING', stage: 'model-queued', progress: 62 }
+      : { id: 23, status: 'COMPLETED', stage: '完成', progress: 100 })
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    vi.useFakeTimers()
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(180_000); await flushPromises()
+    expect(queries).toBeGreaterThan(65)
+    expect(wrapper.text()).toContain('解析结果')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('checks a running task after a normally closed stream before requesting its result', async () => {
+    vi.mocked(aiApi.status).mockResolvedValueOnce({ id: 23, status: 'RUNNING', stage: 'model-running', progress: 62 })
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    expect(aiApi.status).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('解析结果')
+    wrapper.unmount()
+  })
+
+  it('ignores late progress after cancellation and closes the progress connection', async () => {
+    let emit!: Parameters<typeof aiApi.stream>[1]
+    let finish!: () => void
+    let signal: AbortSignal | undefined
+    vi.mocked(aiApi.cancel).mockResolvedValue(undefined)
+    vi.mocked(aiApi.stream).mockImplementation(async (_id, onEvent, incomingSignal) => {
+      emit = onEvent; signal = incomingSignal
+      await new Promise<void>(resolve => { finish = resolve })
+    })
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    const cancel = wrapper.findAll('button').find(button => button.text().includes('取消任务'))!
+    await cancel.trigger('click'); await flushPromises()
+    expect(aiApi.cancel).toHaveBeenCalledWith(23)
+    expect(signal?.aborted).toBe(true)
+    emit({ type: 'stage-progress', stage: 'model-running', progress: 80, message: '不应覆盖已取消状态' })
+    finish(); await flushPromises()
+    expect(wrapper.text()).not.toContain('不应覆盖已取消状态')
+    expect(aiApi.result).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('cancels the created task if cancellation happens before task creation returns', async () => {
+    let created!: (value: {taskId: number}) => void
+    vi.mocked(aiApi.createFile).mockImplementation(() => new Promise(resolve => { created = resolve }))
+    vi.mocked(aiApi.cancel).mockResolvedValue(undefined)
+    const wrapper = mountView(); await flushPromises(); await selectFile(wrapper, new File(['source'], 'Button.vue'))
+    await wrapper.get('.ai-actions .primary-button').trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('取消任务'))!.trigger('click'); await flushPromises()
+    created({ taskId: 23 }); await flushPromises()
+    expect(aiApi.cancel).toHaveBeenCalledWith(23)
+    expect(aiApi.stream).not.toHaveBeenCalled()
+    expect(aiApi.result).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

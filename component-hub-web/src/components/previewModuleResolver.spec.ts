@@ -8,8 +8,17 @@ interface PreviewModule {
 }
 
 interface PreviewRuntime {
-  previewFindKey: (files: Record<string, string>, request: string) => string | null
-  previewResolveModule: (files: Record<string, string>, request: string, notes: string[]) => PreviewModule
+  previewFindKey: (
+    files: Record<string, string>,
+    request: string,
+    targetHint?: { componentEntry?: string; componentCode?: string }
+  ) => string | null
+  previewResolveModule: (
+    files: Record<string, string>,
+    request: string,
+    notes: string[],
+    targetHint?: { componentEntry?: string; componentCode?: string }
+  ) => PreviewModule
   previewResolveRelative: (from: string, request: string) => string
   previewVendorKey: (specifier: string) => string
   previewPascalCase: (value: string) => string
@@ -259,6 +268,29 @@ describe('previewModuleResolver', () => {
     // 模板文本与脚本里的 TS 泛型不能被误伤
     expect(resolved.content).toContain('Used as table')
     expect(resolved.content).toContain('defineEmits<{ edit: [row: UserRecord] }>()')
+    expect(notes).toEqual([])
+  })
+
+  it('resolves relative subpath and component-alias imports from example root to entry file', async () => {
+    const runtime = loadRuntime()
+    const hubScope = {
+      'src/components/HubButton/index.vue': '<template><button class="hub"><slot /></button></template>',
+      'example-2.vue': "<script setup lang=\"ts\">\nimport HubButton from './components/HubButton/index.vue'\n</script><template><HubButton /></template>",
+    }
+    expect(runtime.previewFindKey(hubScope, 'components/HubButton/index.vue')).toBe('src/components/HubButton/index.vue')
+    expect(runtime.previewFindKey(hubScope, 'components/HubButton')).toBe('src/components/HubButton/index.vue')
+    expect(runtime.previewFindKey(hubScope, 'HubButton.vue', {
+      componentEntry: 'src/components/HubButton/index.vue',
+      componentCode: 'HubButton',
+    })).toBe('src/components/HubButton/index.vue')
+
+    const notes: string[] = []
+    const resolved = await runtime.previewResolveModule(hubScope, 'components/HubButton/index.vue', notes, {
+      componentEntry: 'src/components/HubButton/index.vue',
+      componentCode: 'HubButton',
+    })
+    expect(resolved.type).toBe('.vue')
+    expect(await resolved.getContentData()).toContain('hub')
     expect(notes).toEqual([])
   })
 

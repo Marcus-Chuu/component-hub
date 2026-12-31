@@ -22,8 +22,12 @@ public final class AccountJwtAuthenticationConverter implements Converter<Jwt, A
         if (!(version instanceof Number number)) throw invalid();
         var user = mapper.findSession(id).orElseThrow(this::invalid);
         if (!"ENABLED".equals(user.status()) || number.longValue() != user.versionLock()) throw invalid();
-        var authorities = mapper.findRoles(id).stream().map(code -> new SimpleGrantedAuthority("ROLE_" + code)).toList();
-        return new JwtAuthenticationToken(jwt, authorities);
+        var roles = mapper.findRoles(id);
+        var principal = Jwt.withTokenValue(jwt.getTokenValue()).headers(headers -> headers.putAll(jwt.getHeaders()))
+                .claims(claims -> claims.putAll(jwt.getClaims()))
+                .claim("roles", roles).claim("passwordChangeRequired", user.passwordChangeRequired()).build();
+        var authorities = roles.stream().map(code -> new SimpleGrantedAuthority("ROLE_" + code)).toList();
+        return new JwtAuthenticationToken(principal, authorities);
     }
 
     private InvalidBearerTokenException invalid() { return new InvalidBearerTokenException("账号或登录凭证已变更，请重新登录"); }

@@ -70,6 +70,7 @@ class AutoDraftControlServiceTest {
      * @return 服务实例
      */
     private AutoDraftControlService service() {
+        when(autoDraftService.overwritePolicy()).thenReturn(properties.getOverwrite());
         return new AutoDraftControlService(settingMapper, autoDraftMapper, properties, repositoryService,
                 autoDraftService, currentUser, auditService);
     }
@@ -154,6 +155,27 @@ class AutoDraftControlServiceTest {
         assertThatThrownBy(() -> service().updateEnabled(null))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("开关状态");
+    }
+
+    @Test
+    void persistsOverwriteIndependentlyOfSchedule() {
+        when(currentUser.required()).thenReturn(admin(9L));
+        when(settingMapper.findEnabled()).thenReturn(false);
+        when(settingMapper.updateOverwrite("OVERWRITE", 9L)).thenReturn(1);
+        var control = service();
+        when(autoDraftService.overwritePolicy()).thenReturn(AutoDraftProperties.OverwritePolicy.OVERWRITE);
+        assertThat(control.updateOverwrite("OVERWRITE").overwrite()).isEqualTo("OVERWRITE");
+        verify(settingMapper, never()).updateEnabled(anyBoolean(), anyLong());
+        verify(auditService).success(eq(9L), eq("AUTO_DRAFT_SETTING_UPDATE"), eq("AUTO_DRAFT_SETTING"), eq(1L), any());
+    }
+
+    @Test
+    void rejectsInvalidPolicyAndNonAdmin() {
+        when(currentUser.required()).thenReturn(admin(9L), maintainer(7L, 5L));
+        var control = service();
+        assertThatThrownBy(() -> control.updateOverwrite("ALL")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> control.updateOverwrite("OVERWRITE")).hasMessageContaining("管理员");
+        verify(settingMapper, never()).updateOverwrite(any(), anyLong());
     }
 
     @Test

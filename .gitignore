@@ -16,6 +16,9 @@ data/repositories/
 test-data/repositories/
 test-data/runtime/
 test-data/backups/
+test-data/tmp/
+test-data/verification/
+__pycache__/
 
 # Java
 **/target/
@@ -37,3 +40,5 @@ application-local-secret.yml
 
 # Local deployment archive may contain environment-specific configuration.
 /deploy.zip
+/component-hub-server.zip
+/component-hub-web.zip

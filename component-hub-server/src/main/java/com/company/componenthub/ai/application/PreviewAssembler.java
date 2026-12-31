@@ -91,7 +91,7 @@ public class PreviewAssembler {
         if (files.isEmpty()) return null;
 
         String entryFile = locateEntry(sourceName, files);
-        if (entryFile == null || !entryFile.toLowerCase(Locale.ROOT).endsWith(".vue")) {
+        if (entryFile == null || !ComponentFileDetector.hasComponentExtension(entryFile)) {
             return null;
         }
         Set<String> unsupported = unsupportedModules(files, aliases);
@@ -156,7 +156,7 @@ public class PreviewAssembler {
     }
 
     /**
-     * description : 定位 Vue 预览入口
+     * description : 定位 Vue 或 React 预览入口
      *
      * @param sourceName 来源名称
      * @param files 源码文件映射
@@ -172,7 +172,7 @@ public class PreviewAssembler {
                     .findFirst().orElse(null);
             if (match != null) return match;
         }
-        return files.keySet().stream().filter(path -> path.toLowerCase(Locale.ROOT).endsWith(".vue"))
+        return files.keySet().stream().filter(ComponentFileDetector::hasComponentExtension)
                 .findFirst().orElse(null);
     }
 

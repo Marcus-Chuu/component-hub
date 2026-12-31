@@ -48,6 +48,8 @@ public interface AiTaskMapper {
      */
     AiTaskRow findTask(@Param("id") Long id);
 
+    java.util.List<AiTaskRow> recent(@Param("userId") Long userId);
+
     /**
      * description : 查询任务生成结果及来源摘要
      *

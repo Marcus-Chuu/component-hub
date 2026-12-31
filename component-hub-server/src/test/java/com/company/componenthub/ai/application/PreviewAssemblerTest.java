@@ -54,10 +54,10 @@ class PreviewAssemblerTest {
     }
 
     @Test
-    void skipsNonVueEntry() {
+    void acceptsReactEntry() {
         var draft = parser.parse("Button.tsx", "BASE", "export const Button = () => null");
 
-        assertThat(assembler.assemble("Button.tsx", "export const Button = () => null", draft, true)).isNull();
+        assertThat(assembler.assemble("Button.tsx", "export const Button = () => null", draft, true).entryFile()).isEqualTo("Button.tsx");
     }
 
     @Test

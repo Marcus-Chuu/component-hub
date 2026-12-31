@@ -7,6 +7,7 @@ export interface UserProfile {
   departmentId: number
   departmentName: string
   roles: string[]
+  passwordChangeRequired?: boolean
 }
 
 export interface LoginResponse {
@@ -18,6 +19,9 @@ export interface LoginResponse {
 export interface DepartmentItem { id: number; code: string; name: string }
 
 export const authApi = {
+  async changePassword(payload: { currentPassword: string; password: string; confirmPassword: string }) {
+    await http.post('/auth/password', payload)
+  },
   async login(employeeNo: string, password: string) {
     return (await http.post<ApiResponse<LoginResponse>>('/auth/login', { employeeNo, password })).data.data
   },

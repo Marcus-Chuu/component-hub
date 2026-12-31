@@ -48,6 +48,14 @@ public final class AdminComponentDtos {
             String compatibilityGuide) {
     }
 
+    /** 属性、事件、插槽等以名称和排序保存的文档条目，供统一的持久化遍历使用。 */
+    public interface NamedItem {
+        /** 返回条目名称，空白名称不会持久化。 */
+        String name();
+        /** 返回可选排序值，缺省时使用条目原始位置。 */
+        Integer sortNo();
+    }
+
     /**
      * description : Attribute 文档项
      *
@@ -62,7 +70,7 @@ public final class AdminComponentDtos {
      * @param sortNo 排序号
      */
     public record PropItem(Long id, String name, String description, String dataType, String defaultValue,
-                           boolean required, String optionalValues, String versionNo, Integer sortNo) {
+                           boolean required, String optionalValues, String versionNo, Integer sortNo) implements NamedItem {
     }
 
     /**
@@ -78,7 +86,7 @@ public final class AdminComponentDtos {
      * @param sortNo 排序号
      */
     public record EventItem(Long id, String name, String description, String callbackParams, String triggerTiming,
-                            String returnType, String versionNo, Integer sortNo) {
+                            String returnType, String versionNo, Integer sortNo) implements NamedItem {
     }
 
     /**
@@ -93,7 +101,7 @@ public final class AdminComponentDtos {
      * @param sortNo 排序号
      */
     public record SlotItem(Long id, String name, String description, String slotProps, String fallbackContent,
-                           String versionNo, Integer sortNo) {
+                           String versionNo, Integer sortNo) implements NamedItem {
     }
 
     /**
@@ -109,7 +117,7 @@ public final class AdminComponentDtos {
      * @param sortNo 排序号
      */
     public record MethodItem(Long id, String name, String description, String methodParams, String returnType,
-                             boolean asyncMethod, String versionNo, Integer sortNo) {
+                             boolean asyncMethod, String versionNo, Integer sortNo) implements NamedItem {
     }
 
     /**
@@ -124,7 +132,7 @@ public final class AdminComponentDtos {
      * @param sortNo 排序号
      */
     public record CssVariableItem(Long id, String name, String description, String defaultValue, String scopeName,
-                                  String versionNo, Integer sortNo) {
+                                  String versionNo, Integer sortNo) implements NamedItem {
     }
 
     /**

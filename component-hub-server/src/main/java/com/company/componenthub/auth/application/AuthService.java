@@ -140,6 +140,21 @@ public class AuthService {
      * @return 用户资料
      */
     private AuthDtos.UserProfile profile(AuthMapper.UserRow user, List<String> roles) {
-        return new AuthDtos.UserProfile(user.id(), user.employeeNo(), user.name(), user.deptId(), user.departmentName(), roles);
+        return new AuthDtos.UserProfile(user.id(), user.employeeNo(), user.name(), user.deptId(), user.departmentName(), roles, user.passwordChangeRequired());
+    }
+
+    @Transactional
+    public void changePassword(Long id, AuthDtos.ChangePasswordRequest request) {
+        var user = mapper.findUserById(id).orElseThrow(() -> new BusinessException("AUTH_401", "登录账号不存在"));
+        if (!"ENABLED".equals(user.status()) || !passwordEncoder.matches(request.currentPassword(), user.passwordHash()))
+            throw new BusinessException("PASSWORD_CURRENT", "当前密码不正确");
+        if (!request.password().equals(request.confirmPassword())) throw new BusinessException("REGISTER_PASSWORD", "两次输入的密码不一致");
+        if (request.password().isBlank() || request.password().length() < 8 || request.password().length() > 64
+                || request.password().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72)
+            throw new BusinessException("USER_PASSWORD", "密码需为 8～64 个字符且 UTF-8 不超过 72 字节");
+        if (passwordEncoder.matches(request.password(), user.passwordHash()))
+            throw new BusinessException("USER_PASSWORD", "新密码不能与当前密码相同");
+        if (mapper.changePassword(id, user.versionLock(), passwordEncoder.encode(request.password())) != 1)
+            throw new BusinessException("USER_409", "账号已变更，请重新登录后修改密码");
     }
 }

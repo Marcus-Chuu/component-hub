@@ -115,7 +115,7 @@ describe('user management',()=>{
     await wrapper.get('input[name="confirmPassword"]').setValue('NewPassword123')
     await wrapper.get('.users-form').trigger('submit');await flushPromises()
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull()
-    expect(replace).toHaveBeenCalledWith({path:'/',query:{auth:'login'}})
+    expect(replace).toHaveBeenCalledWith('/login')
     wrapper.unmount()
   })
   it('does not fetch users or show the management menu to maintainers',async()=>{

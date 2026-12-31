@@ -228,11 +228,11 @@ public class AdminComponentService {
      */
     private void saveChildren(Long componentId, AdminComponentDtos.SaveRequest request, Long userId) {
         componentMapper.deleteChildren(componentId);
-        saveProps(componentId, request.props(), userId);
-        saveEvents(componentId, request.events(), userId);
-        saveSlots(componentId, request.slots(), userId);
-        saveMethods(componentId, request.methods(), userId);
-        saveCssVariables(componentId, request.cssVariables(), userId);
+        saveNamedItems(request.props(), (item, order) -> componentMapper.insertProp(componentId, item, order, userId));
+        saveNamedItems(request.events(), (item, order) -> componentMapper.insertEvent(componentId, item, order, userId));
+        saveNamedItems(request.slots(), (item, order) -> componentMapper.insertSlot(componentId, item, order, userId));
+        saveNamedItems(request.methods(), (item, order) -> componentMapper.insertMethod(componentId, item, order, userId));
+        saveNamedItems(request.cssVariables(), (item, order) -> componentMapper.insertCssVariable(componentId, item, order, userId));
         saveDependencies(componentId, request.dependencies(), userId);
         saveExamples(componentId, request.examples(), userId);
         saveTags(componentId, request.basicInfo().tags(), userId);
@@ -240,78 +240,21 @@ public class AdminComponentService {
         previewService.save(componentId, request.preview(), userId);
     }
 
-    /**
-     * description : 保存 Attributes
-     *
-     * @param componentId 组件主键
-     * @param items 属性项
-     * @param userId 操作用户
-     */
-    private void saveProps(Long componentId, List<AdminComponentDtos.PropItem> items, Long userId) {
-        List<AdminComponentDtos.PropItem> values = items == null ? List.of() : items;
-        for (int i = 0; i < values.size(); i++) {
-            AdminComponentDtos.PropItem item = values.get(i);
-            if (!blank(item.name())) componentMapper.insertProp(componentId, item, sortNo(item.sortNo(), i), userId);
-        }
-    }
+
+
+
+
 
     /**
-     * description : 保存 Events
-     *
-     * @param componentId 组件主键
-     * @param items 事件项
-     * @param userId 操作用户
+     * 保存有名称的文档条目，统一空列表、空名称与默认排序规则。
+     * 保留原始位置作为缺省排序，避免过滤空条目后改变现有展示顺序。
      */
-    private void saveEvents(Long componentId, List<AdminComponentDtos.EventItem> items, Long userId) {
-        List<AdminComponentDtos.EventItem> values = items == null ? List.of() : items;
-        for (int i = 0; i < values.size(); i++) {
-            AdminComponentDtos.EventItem item = values.get(i);
-            if (!blank(item.name())) componentMapper.insertEvent(componentId, item, sortNo(item.sortNo(), i), userId);
-        }
-    }
-
-    /**
-     * description : 保存 Slots
-     *
-     * @param componentId 组件主键
-     * @param items 插槽项
-     * @param userId 操作用户
-     */
-    private void saveSlots(Long componentId, List<AdminComponentDtos.SlotItem> items, Long userId) {
-        List<AdminComponentDtos.SlotItem> values = items == null ? List.of() : items;
-        for (int i = 0; i < values.size(); i++) {
-            AdminComponentDtos.SlotItem item = values.get(i);
-            if (!blank(item.name())) componentMapper.insertSlot(componentId, item, sortNo(item.sortNo(), i), userId);
-        }
-    }
-
-    /**
-     * description : 保存 Methods
-     *
-     * @param componentId 组件主键
-     * @param items 方法项
-     * @param userId 操作用户
-     */
-    private void saveMethods(Long componentId, List<AdminComponentDtos.MethodItem> items, Long userId) {
-        List<AdminComponentDtos.MethodItem> values = items == null ? List.of() : items;
-        for (int i = 0; i < values.size(); i++) {
-            AdminComponentDtos.MethodItem item = values.get(i);
-            if (!blank(item.name())) componentMapper.insertMethod(componentId, item, sortNo(item.sortNo(), i), userId);
-        }
-    }
-
-    /**
-     * description : 保存 CSS Variables
-     *
-     * @param componentId 组件主键
-     * @param items CSS 变量项
-     * @param userId 操作用户
-     */
-    private void saveCssVariables(Long componentId, List<AdminComponentDtos.CssVariableItem> items, Long userId) {
-        List<AdminComponentDtos.CssVariableItem> values = items == null ? List.of() : items;
-        for (int i = 0; i < values.size(); i++) {
-            AdminComponentDtos.CssVariableItem item = values.get(i);
-            if (!blank(item.name())) componentMapper.insertCssVariable(componentId, item, sortNo(item.sortNo(), i), userId);
+    private <T extends AdminComponentDtos.NamedItem> void saveNamedItems(
+            List<T> items, java.util.function.BiConsumer<T, Integer> insert) {
+        if (items == null) return;
+        for (int index = 0; index < items.size(); index++) {
+            T item = items.get(index);
+            if (!blank(item.name())) insert.accept(item, sortNo(item.sortNo(), index));
         }
     }
 
@@ -327,10 +270,7 @@ public class AdminComponentService {
         for (int i = 0; i < values.size(); i++) {
             AdminComponentDtos.DependencyItem item = values.get(i);
             if (blank(item.packageName())) continue;
-            String dependencyType = defaultString(item.dependencyType(), "RUNTIME").toUpperCase();
-            if (!List.of("RUNTIME", "PEER", "STYLE").contains(dependencyType)) {
-                throw new BusinessException("DEPENDENCY_TYPE", "依赖类型仅支持 RUNTIME、PEER 或 STYLE");
-            }
+            String dependencyType = ComponentDependencyType.normalize(item.dependencyType(), false);
             componentMapper.insertDependency(componentId, item, dependencyType, sortNo(item.sortNo(), i), userId);
         }
     }

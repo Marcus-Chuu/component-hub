@@ -47,6 +47,46 @@ class PreviewInstallPlanTest {
         manifest("npm@10.0.0");
         assertThat(PreviewInstallPlan.create(root, properties()).manager()).isEqualTo("npm");
     }
+    @Test void relaxedModeHonorsDeclaredManagerOverStaleForeignLock() throws Exception {
+        manifest("npm@10.9.0");
+        Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1");
+        var config = properties();
+        assertThatThrownBy(() -> PreviewInstallPlan.create(root, config)).hasMessageContaining("锁文件");
+        config.setStrictLockfile(false);
+        assertThat(PreviewInstallPlan.create(root, config).manager()).isEqualTo("npm");
+    }
+
+    @Test void relaxedDualLocksChooseNpmAndHonorExplicitYarn() throws Exception {
+        manifest("");
+        Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1");
+        Files.writeString(root.resolve("package-lock.json"), "{}");
+        var config = properties();
+        config.setStrictLockfile(false);
+        var plan = PreviewInstallPlan.create(root, config);
+        assertThat(plan.manager()).isEqualTo("npm");
+        assertThat(plan.command()).contains("install", "--package-lock=false", "--ignore-scripts").doesNotContain("ci");
+        config.setInstallCommand("yarn install");
+        assertThat(PreviewInstallPlan.create(root, config).command()).contains("--pure-lockfile");
+        config.setInstallCommand("");
+        manifest("yarn@1.22.22");
+        assertThat(PreviewInstallPlan.create(root, config).manager()).isEqualTo("yarn");
+    }
+
+    @Test void relaxedDualLocksHonorWorkspaceAndManagerHints() throws Exception {
+        var config = properties();
+        config.setStrictLockfile(false);
+        Files.writeString(root.resolve("package.json"), "{\"engines\":{\"yarn\":\"1.x\"}}");
+        Files.writeString(root.resolve("yarn.lock"), "# yarn lockfile v1");
+        Files.writeString(root.resolve("package-lock.json"), "{}");
+        assertThat(PreviewInstallPlan.create(root, config).manager()).isEqualTo("yarn");
+        manifest("");
+        Files.writeString(root.resolve("yarn.lock"), "__metadata:\n  version: 8\n");
+        assertThat(PreviewInstallPlan.create(root, config).manager()).isEqualTo("yarn");
+        Files.writeString(root.resolve("pnpm-lock.yaml"), "lockfileVersion: 9");
+        Files.writeString(root.resolve("pnpm-workspace.yaml"), "packages: []");
+        assertThat(PreviewInstallPlan.create(root, config).manager()).isEqualTo("pnpm");
+    }
+
     @Test void rejectsDeclaredManagerWithAnotherManagersLock() throws Exception {
         manifest("pnpm@9.0.0"); Files.writeString(root.resolve("package-lock.json"), "lock");
         assertThatThrownBy(() -> PreviewInstallPlan.create(root, properties())).hasMessageContaining("锁文件属于");
@@ -92,7 +132,7 @@ class PreviewInstallPlanTest {
         manifest("yarn@1.22.19"); Files.writeString(root.resolve("yarn.lock"), "outdated");
         var config = properties(); config.setStrictLockfile(false);
         config.setInstallCommand("yarn install --frozen-lockfile=true");
-        assertThat(PreviewInstallPlan.create(root, config).command()).contains("install", "--pure-lockfile", "--ignore-scripts")
+        assertThat(PreviewInstallPlan.create(root, config).command()).contains("install", "--pure-lockfile", "--ignore-engines", "--ignore-scripts")
                 .doesNotContain("--frozen-lockfile", "--frozen-lockfile=true", "--immutable");
         manifest("yarn@4.0.0"); config.setInstallCommand("yarn install --immutable=true");
         assertThat(PreviewInstallPlan.create(root, config).command()).contains("install")
@@ -147,5 +187,20 @@ class PreviewInstallPlanTest {
         assertThat(PreviewInstallPlan.retryWithoutClassicYarnLock(List.of("yarn", "install", "--pure-lockfile", "--registry"), false, failure)).isEmpty();
         assertThat(PreviewInstallPlan.retryWithoutClassicYarnLock(List.of("npm", "install", "--registry=https://npm.internal/"), false, failure)).isEmpty();
         assertThat(PreviewInstallPlan.retryWithoutClassicYarnLock(List.of("yarn", "install", "--registry=https://npm.internal/"), false, failure)).isEmpty();
+    }
+
+    @Test void retriesProductionOnlyForSingleRuntimeEngineMismatchWhenRelaxed() {
+        String engineError = "error @achrinza/node-ipc@9.2.6: The engine \"node\" is incompatible with this module.";
+        List<String> yarnCommand = List.of("yarn", "install", "--pure-lockfile", "--ignore-engines", "--ignore-scripts");
+        assertThat(PreviewInstallPlan.retryProductionOnly(yarnCommand, false, null, engineError))
+                .contains("--production");
+        assertThat(PreviewInstallPlan.retryProductionOnly(List.of("npm", "install", "--ignore-scripts"), false, null, engineError))
+                .contains("--omit=dev");
+        assertThat(PreviewInstallPlan.retryProductionOnly(List.of("pnpm", "install", "--no-frozen-lockfile"), false, null, engineError))
+                .contains("--prod");
+        // Strict mode or coordinator-managed multi-runtime mode does not mask engine errors.
+        assertThat(PreviewInstallPlan.retryProductionOnly(yarnCommand, true, null, engineError)).isEmpty();
+        var runtime = new PreviewRuntimeContext("node20", "/opt/node20/bin/node", "20.19.0", "yarn", "/opt/yarn.js", "1.22.22", "linux/x64");
+        assertThat(PreviewInstallPlan.retryProductionOnly(yarnCommand, false, runtime, engineError)).isEmpty();
     }
 }

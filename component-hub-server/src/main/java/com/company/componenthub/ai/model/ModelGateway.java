@@ -4,6 +4,9 @@ package com.company.componenthub.ai.model;
  * description : 大模型访问网关，隔离业务编排与具体 OpenAI 兼容客户端
  */
 public interface ModelGateway {
+    /** Managed gateways separate queue waiting from execution; legacy/test gateways retain caller deadlines. */
+    default boolean managesCallLifecycle() { return false; }
+    default java.time.Duration subscriptionTimeout() { return java.time.Duration.ZERO; }
     /**
      * description : 使用默认系统提示词生成结构化结果
      *

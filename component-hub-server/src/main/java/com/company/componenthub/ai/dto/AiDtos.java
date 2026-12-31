@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotNull;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.company.componenthub.component.application.ComponentDependencyType;
 
 /**
  * description : AI 组件解析请求与响应 DTO 集合
@@ -50,8 +51,10 @@ public final class AiDtos {
      *
      * @param models 模型列表
      * @param defaultModel 默认模型
+     * @param maxWaitSeconds 进度连接及断线后轮询使用的等待窗口，不包含凭据
      */
-    public record AiConfig(List<ModelOption> models, String defaultModel) {
+    public record AiConfig(List<ModelOption> models, String defaultModel, long maxWaitSeconds) {
+        public AiConfig(List<ModelOption> models, String defaultModel) { this(models, defaultModel, 180); }
     }
 
     /**
@@ -163,6 +166,10 @@ public final class AiDtos {
      */
     public record DependencyDraft(String packageName, String versionRange, String dependencyType, boolean required,
                                   String description, Integer sortNo) {
+        /** 模型、旧任务和静态解析统一使用草稿可保存的类型，不放宽管理端的写入校验。 */
+        public DependencyDraft {
+            dependencyType = ComponentDependencyType.normalize(dependencyType, true);
+        }
     }
 
     /**

@@ -78,11 +78,12 @@ public class PublicCatalogController {
     public ApiResponse<PageResponse<CatalogDtos.ComponentSummary>> components(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String componentType,
+            @RequestParam(required = false) Long departmentId,
             @RequestParam(required = false) Long systemId,
             @RequestParam(required = false) Long categoryId,
             @RequestParam(defaultValue = "1") int pageNo,
             @RequestParam(defaultValue = "20") int pageSize) {
-        return ApiResponse.success(service.components(keyword, componentType, systemId, categoryId, pageNo, pageSize));
+        return ApiResponse.success(service.components(keyword, componentType, departmentId, systemId, categoryId, pageNo, pageSize));
     }
 
     /**

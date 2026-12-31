@@ -3,6 +3,8 @@ package com.company.componenthub.ai.application;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
@@ -22,6 +24,61 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Real Yarn + a local mock registry. Never contacts a company registry or a public fallback. */
 class PreviewYarnRegistryRecoveryTest {
+    @ParameterizedTest @ValueSource(strings = {"fixture-runtime", "@company/fixture-runtime", "alias"})
+    void installsPinnedVersionThroughTheConfiguredRegistryWithoutQueryingTheRetiredHostOrMetadata(
+            String dependency, @TempDir Path root) throws Exception {
+        String shim = System.getProperty("os.name", "").toLowerCase().contains("win") ? "yarn.cmd" : "yarn";
+        Path yarn = Path.of("..", "test-data", "tools", "preview-test-tools", "node_modules", ".bin", shim).toAbsolutePath().normalize();
+        assumeTrue(Files.isRegularFile(yarn), "需要可选的 Yarn 1.22.19 本地测试工具");
+        String name = dependency.equals("alias") ? "fixture-runtime" : dependency;
+        String range = dependency.equals("alias") ? "npm:fixture-runtime@^1.0.0" : "^1.0.0";
+        byte[] archive = archive(name);
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(archive));
+        var downloads = new AtomicInteger();
+        var otherRequests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String registry = "http://127.0.0.1:" + server.getAddress().getPort() + "/central/";
+        String tarball = name + "/-/fixture-runtime-1.0.0.tgz";
+        server.createContext("/", exchange -> {
+            boolean expected = exchange.getRequestURI().getPath().equals("/central/" + tarball);
+            if (expected) downloads.incrementAndGet(); else otherRequests.incrementAndGet();
+            byte[] body = expected ? archive : "unexpected metadata request".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(expected ? 200 : 404, body.length);
+            try (var stream = exchange.getResponseBody()) { stream.write(body); }
+        });
+        server.start();
+        try {
+            Files.writeString(root.resolve("package.json"), "{\"name\":\"fixture-app\",\"version\":\"1.0.0\",\"packageManager\":\"yarn@1.22.19\",\"dependencies\":{\"" + dependency + "\":\"" + range + "\"}}");
+            Files.writeString(root.resolve(".yarnrc"), "disable-self-update-check true\nnetwork-timeout 3000\n");
+            String lock = "# yarn lockfile v1\n\n\"" + dependency + "@" + range + "\":\n  version \"1.0.0\"\n"
+                    + "  resolved \"http://retired.invalid:80/artifactory/api/npm/old/" + tarball + "#" + checksum + "\"\n";
+            Files.writeString(root.resolve("yarn.lock"), lock);
+            var properties = new PreviewBundleProperties();
+            properties.setTrustedBuildEnvironment(true);
+            properties.setStrictLockfile(false);
+            properties.setRegistry(registry);
+            properties.setInstallCommand("\"" + yarn + "\" install");
+            properties.setInstallTimeout(Duration.ofSeconds(15));
+            properties.setCacheDirectory(root.resolve("cache").toString());
+            properties.setLogDirectory(root.resolve("diagnostics").toString());
+            var actual = new ProcessPreviewCommandRunner(properties);
+            var commands = new ArrayList<List<String>>();
+            var installer = new PreviewDependencyInstaller(properties, (command, work, stdin, stdout, stderr, timeout) -> {
+                commands.add(command);
+                return actual.run(command, work, stdin, stdout, stderr, timeout);
+            });
+            assertThat(installer.ensure(root)).isEmpty();
+            assertThat(commands).hasSize(1);
+            assertThat(commands.getFirst()).contains("--pure-lockfile", "--ignore-scripts").doesNotContain("--no-lockfile");
+            assertThat(downloads.get()).isEqualTo(1);
+            assertThat(otherRequests.get()).isZero();
+            assertThat(Files.readString(root.resolve("node_modules/" + dependency + "/package.json"))).contains("\"version\":\"1.0.0\"");
+            assertThat(Files.readString(root.resolve("yarn.lock"))).isEqualTo(lock);
+            assertThat(installer.ensure(root)).isEmpty();
+            assertThat(commands).hasSize(1);
+        } finally { server.stop(0); }
+    }
+
     @Test
     void resolvesFreshTarballFromTheSameRegistryWithoutChangingSourceLock(@TempDir Path root) throws Exception {
         run(root, true, false);
@@ -114,8 +171,12 @@ class PreviewYarnRegistryRecoveryTest {
     }
 
     private static byte[] archive() throws Exception {
+        return archive("fixture-runtime");
+    }
+
+    private static byte[] archive(String name) throws Exception {
         var tar = new ByteArrayOutputStream();
-        entry(tar, "package/package.json", "{\"name\":\"fixture-runtime\",\"version\":\"1.0.0\",\"main\":\"index.js\"}");
+        entry(tar, "package/package.json", "{\"name\":\"" + name + "\",\"version\":\"1.0.0\",\"main\":\"index.js\"}");
         entry(tar, "package/index.js", "module.exports = { name: 'FixtureRuntime' };\n");
         tar.write(new byte[1024]);
         var compressed = new ByteArrayOutputStream();

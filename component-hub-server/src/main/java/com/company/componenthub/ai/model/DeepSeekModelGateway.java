@@ -13,6 +13,19 @@ import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadLocalRandom;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
+import org.springframework.retry.support.RetryTemplate;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -60,6 +73,8 @@ public class DeepSeekModelGateway implements ModelGateway {
      * OpenAI 接口基础地址
      */
     private final String baseUrl;
+    private final AiModelProperties properties;
+    private final ModelCallCoordinator coordinator;
 
     /**
      * 启用模型白名单
@@ -108,20 +123,36 @@ public class DeepSeekModelGateway implements ModelGateway {
      * @param placeholder API Key 占位符
      */
     public DeepSeekModelGateway(AiModelProperties properties, ResourceLoader resourceLoader, RepoFileReader repoFileReader,
+                                String baseUrl, String legacyApiKey, String legacyModel, String placeholder) {
+        this(properties, resourceLoader, repoFileReader, baseUrl, legacyApiKey, legacyModel, placeholder,
+                new ModelCallCoordinator(properties.getExecution(), null));
+    }
+
+    @Autowired
+    public DeepSeekModelGateway(AiModelProperties properties, ResourceLoader resourceLoader, RepoFileReader repoFileReader,
                                 @Value("${spring.ai.openai.base-url}") String baseUrl,
                                 @Value("${spring.ai.openai.api-key:}") String legacyApiKey,
                                 @Value("${spring.ai.openai.chat.options.model:deepseek-flash}") String legacyModel,
-                                @Value("${component-hub.ai.api-key-placeholder:replace-with-your-deepseek-api-key}") String placeholder) {
+                                @Value("${component-hub.ai.api-key-placeholder:replace-with-your-deepseek-api-key}") String placeholder,
+                                ModelCallCoordinator coordinator) {
+        this.properties = properties;
+        this.coordinator = coordinator;
         this.baseUrl = baseUrl;
         this.repoFileReader = repoFileReader;
         this.models = configuredModels(properties, legacyModel);
+        for (var model : this.models) {
+            new ModelTokenBudget(settings(model.code()));
+            for (String key : extras(settings(model.code())).keySet())
+                if (Set.of("model", "messages", "tools", "tool_choice", "stream", "max_tokens", "max_completion_tokens").contains(key))
+                    throw new IllegalArgumentException("Model extra-body cannot override reserved request fields");
+        }
         List<String> keys = configuredKeys(properties, legacyApiKey, placeholder);
         this.keyClients = keys.stream().map(key -> createClient(baseUrl, key, defaultModelName())).toList();
         this.unavailableUntil = new AtomicLongArray(keyClients.size());
         this.keyCooldownMillis = Math.max(1_000, properties.getKeyCooldown().toMillis());
         this.systemPrompt = loadSystemPrompt(resourceLoader, properties.getSystemPromptPath());
         log.info("模型网关初始化：base-url={}，模型={}，API Key 数={}",
-                baseUrl, this.models.stream().map(ModelOption::code).toList(), this.keyClients.size());
+                safeEndpoint(baseUrl), this.models.stream().map(ModelOption::code).toList(), this.keyClients.size());
     }
 
     /**
@@ -148,55 +179,188 @@ public class DeepSeekModelGateway implements ModelGateway {
      */
     @Override
     public String generateWithSystem(String systemPrompt, String context, String guidance, String modelName) {
-        return generate(systemPrompt, context, guidance, modelName, false);
+        return generate(systemPrompt, context, guidance, modelName, "analysis");
     }
 
     @Override
     public String generateRuntimeDecision(String systemPrompt, String context, String modelName) {
-        return generate(systemPrompt, context, "Select a compatible supplied runtime or stop.", modelName, true);
+        return generate(systemPrompt, context, "Select a compatible supplied runtime or stop.", modelName, "runtime");
     }
 
     @Override
     public String generatePreviewDemo(String systemPrompt, String context, String modelName) {
-        return generate(systemPrompt, context, "Generate a Vue demo SFC referencing the real component.", modelName, true);
+        return generate(systemPrompt, context, "Generate a Vue demo SFC referencing the real component.", modelName, "demo");
     }
 
-    private String generate(String systemPrompt, String context, String guidance, String modelName, boolean runtimeDecision) {
-        String selectedModel = models.stream().map(ModelOption::code)
-                .filter(code -> code.equals(modelName)).findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("模型未配置或已停用"));
-        if (keyClients.isEmpty()) throw new IllegalStateException("模型 API Key 未配置");
-        log.info("开始调用模型：model={}，base-url={}，Key 池大小={}", selectedModel, baseUrl, keyClients.size());
+    @Override public boolean managesCallLifecycle() { return true; }
+    @Override public Duration subscriptionTimeout() {
+        return properties.getExecution().getQueueTimeout().plus(properties.getExecution().getGenerationTimeout())
+                .multipliedBy(2).plus(Duration.ofMinutes(15));
+    }
 
-        int start = Math.floorMod(activeKeyIndex.get(), keyClients.size());
-        RuntimeException lastFailure = null;
-        long now = Instant.now().toEpochMilli();
-        for (int offset = 0; offset < keyClients.size(); offset++) {
-            int index = (start + offset) % keyClients.size();
-            if (unavailableUntil.get(index) > now) continue;
-            long callStart = System.nanoTime();
+    private AiModelProperties.ModelOption settings(String code) {
+        return properties.getModels().stream().filter(item -> item.isEnabled() && code.equals(item.getCode() == null ? "" : item.getCode().trim()))
+                .findFirst().orElseGet(AiModelProperties.ModelOption::new);
+    }
+
+    private static Map<String, Object> extras(AiModelProperties.ModelOption config) {
+        var extra = new LinkedHashMap<String, Object>(config.getExtraBody());
+        if (!config.getExtraBodyJson().isBlank()) {
             try {
-                String userPrompt = "引导说明：" + (guidance == null ? "无" : guidance) + "\n\n组件上下文：\n" + context;
-                ChatClient client = runtimeDecision ? keyClients.get(index).runtimeClient() : keyClients.get(index).client();
-                var options = chatOptions(selectedModel);
-                if (runtimeDecision) options.setInternalToolExecutionEnabled(false);
-                String content = client.prompt()
-                        .options(options)
-                        .system(systemPrompt).user(userPrompt).call().content();
-                activeKeyIndex.set(index);
-                log.info("模型调用成功：model={}，Key[{}]，耗时 {} ms", selectedModel, index,
-                        (System.nanoTime() - callStart) / 1_000_000);
-                return content;
-            } catch (RuntimeException exception) {
-                log.warn("模型 Key[{}] 调用失败，耗时 {} ms，异常={}：{}",
-                        index, (System.nanoTime() - callStart) / 1_000_000, exception.getClass().getSimpleName(), exception.getMessage());
-                if (!isKeyFailure(exception)) throw exception;
-                lastFailure = exception;
-                unavailableUntil.set(index, now + keyCooldownMillis);
-                activeKeyIndex.compareAndSet(index, (index + 1) % keyClients.size());
-            }
+                var json = new ObjectMapper(); var node = json.readTree(config.getExtraBodyJson());
+                if (node == null || !node.isObject()) throw new IOException("Expected object");
+                node.fields().forEachRemaining(entry -> extra.put(entry.getKey(), json.convertValue(entry.getValue(), Object.class)));
+            } catch (IOException invalid) { throw new IllegalArgumentException("Model extra-body-json must be a JSON object"); }
         }
-        throw new IllegalStateException("所有模型 API Key 均不可用或处于额度冷却期", lastFailure);
+        return extra;
+    }
+
+    private String generate(String prompt, String context, String guidance, String modelName, String phase) {
+        String selectedModel = models.stream().map(ModelOption::code).filter(code -> code.equals(modelName)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("模型未配置或已停用"));
+        if (keyClients.isEmpty()) throw new ModelCallException(ModelCallException.Kind.AUTHENTICATION, "模型 API Key 未配置");
+        var config = settings(selectedModel);
+        var budget = new ModelTokenBudget(config);
+        return coordinator.execute(phase, selectedModel, budget, call -> {
+            String userPrompt = "引导说明：" + (guidance == null ? "无" : guidance) + ModelTokenBudget.CONTEXT_MARKER + budget.context(context, call);
+            ModelCallException last = null;
+            for (int attempt = 1; attempt <= call.limits.getMaxAttempts(); attempt++) {
+                call.check();
+                call.attemptRequests = 0;
+                int index = nextAvailableKey();
+                if (index < 0) {
+                    if (last != null) throw last;
+                    throw new ModelCallException(ModelCallException.Kind.QUOTA, "所有模型密钥处于冷却期，请稍后重试");
+                }
+                try {
+                    boolean plain = !phase.equals("analysis") || repoFileReader == null || RepoFileReader.boundRepository() == null;
+                    String content;
+                    if (config.isStreaming() && plain) {
+                        content = stream(keyClients.get(index).http(), prompt, userPrompt, selectedModel, config, call);
+                    } else {
+                        ChatClient client = phase.equals("analysis") ? keyClients.get(index).client() : keyClients.get(index).runtimeClient();
+                        var options = chatOptions(selectedModel);
+                        var extra = new LinkedHashMap<String, Object>();
+                        if (options.getExtraBody() != null) extra.putAll(options.getExtraBody());
+                        extra.putAll(extras(config)); options.setExtraBody(extra);
+                        options.setMaxTokens(budget.outputLimit);
+                        if (!phase.equals("analysis")) options.setInternalToolExecutionEnabled(false);
+                        content = client.prompt().options(options).system(prompt).user(userPrompt).call().content();
+                    }
+                    call.check();
+                    if (content == null || content.isBlank())
+                        throw new ModelCallException(ModelCallException.Kind.INVALID_RESPONSE, "模型未返回正文，请核对思考模式及网关响应格式");
+                    activeKeyIndex.set(index);
+                    return content;
+                } catch (RuntimeException failure) {
+                    var classified = classify(failure, call);
+                    last = classified;
+                    boolean keyFailure = classified.kind() == ModelCallException.Kind.AUTHENTICATION || classified.kind() == ModelCallException.Kind.QUOTA;
+                    if (keyFailure) {
+                        unavailableUntil.set(index, Instant.now().toEpochMilli() + keyCooldownMillis);
+                        activeKeyIndex.set((index + 1) % keyClients.size());
+                    }
+                    boolean willRetry = attempt < call.limits.getMaxAttempts()
+                            && (classified.retryable() || (keyFailure && nextAvailableKey() >= 0));
+                    Throwable root = rootCause(failure);
+                    log.warn("模型尝试失败：call={} phase={} model={} attempt={}/{} kind={} requests={} remainingMs={} willRetry={} rootType={} reason={}",
+                            call.id, phase, selectedModel, attempt, call.limits.getMaxAttempts(),
+                            classified.kind(), call.requests, Math.max(0, call.remainingNanos() / 1_000_000),
+                            willRetry, root.getClass().getSimpleName(), classified.getMessage());
+                    if (!willRetry) throw classified;
+                    long exponential = Math.min(30_000, call.limits.getRetryDelay().toMillis() * (1L << (attempt - 1)));
+                    long delay = Math.max(exponential + ThreadLocalRandom.current().nextLong(Math.max(1, exponential / 4)), classified.retryAfter().toMillis());
+                    if (TimeUnit.MILLISECONDS.toNanos(delay) >= call.remainingNanos())
+                        throw new ModelCallException(ModelCallException.Kind.EXECUTION_TIMEOUT, "剩余生成时限不足以等待模型重试");
+                    call.progress.accept("model-retrying", "模型服务繁忙，正在退避等待后重试（" + attempt + "/" + call.limits.getMaxAttempts() + "）");
+                    try { Thread.sleep(delay); } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt(); throw new ModelCallException(ModelCallException.Kind.CANCELLED, "模型重试已取消");
+                    }
+                }
+            }
+            throw last;
+        });
+    }
+
+    private int nextAvailableKey() {
+        int start = Math.floorMod(activeKeyIndex.get(), keyClients.size());
+        long now = Instant.now().toEpochMilli();
+        for (int i = 0; i < keyClients.size(); i++) {
+            int index = (start + i) % keyClients.size();
+            if (unavailableUntil.get(index) <= now) return index;
+        }
+        return -1;
+    }
+
+    private static Throwable rootCause(Throwable throwable) {
+        Throwable cursor = throwable;
+        while (cursor != null && cursor.getCause() != null && cursor.getCause() != cursor) {
+            cursor = cursor.getCause();
+        }
+        return cursor == null ? throwable : cursor;
+    }
+
+    private static ModelCallException classify(RuntimeException failure, ModelInvocation call) {
+        call.check();
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ModelCallException known) return known;
+            if (cause instanceof InterruptedException || cause instanceof java.util.concurrent.CancellationException)
+                return new ModelCallException(ModelCallException.Kind.CANCELLED, "模型调用已取消");
+            if (cause instanceof IOException || cause instanceof org.springframework.web.client.ResourceAccessException)
+                return new ModelCallException(ModelCallException.Kind.TRANSIENT, "模型网络连接或响应读取失败");
+        }
+        return new ModelCallException(ModelCallException.Kind.BAD_REQUEST, "模型调用失败，请核对网关协议、工具支持和请求参数");
+    }
+
+    private static String stream(RestClient http, String system, String user, String model, AiModelProperties.ModelOption config, ModelInvocation call) {
+        var json = new ObjectMapper();
+        var request = json.createObjectNode();
+        request.put("model", model).put("temperature", 0.2).put("max_tokens", call.budget.outputLimit).put("stream", true);
+        var messages = request.putArray("messages");
+        messages.addObject().put("role", "system").put("content", system);
+        messages.addObject().put("role", "user").put("content", user);
+        var options = chatOptions(model);
+        if (options.getExtraBody() != null) options.getExtraBody().forEach((key, value) -> request.set(key, json.valueToTree(value)));
+        extras(config).forEach((key, value) -> request.set(key, json.valueToTree(value)));
+        return http.post().uri("/v1/chat/completions").contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_EVENT_STREAM).body(request)
+                .exchange((outgoing, response) -> {
+                    if (response.getHeaders().getContentType() == null
+                            || !MediaType.TEXT_EVENT_STREAM.isCompatibleWith(response.getHeaders().getContentType()))
+                        throw new ModelCallException(ModelCallException.Kind.BAD_REQUEST, "模型未返回 SSE 流，请关闭 streaming 或核对网关协议");
+                    var text = new StringBuilder();
+                    var frame = new StringBuilder();
+                    boolean complete = false;
+                    boolean first = true;
+                    try (var reader = new BufferedReader(new InputStreamReader(response.getBody(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            call.check();
+                            if (line.isEmpty()) {
+                                String data = frame.toString().strip(); frame.setLength(0);
+                                if (data.isEmpty()) continue;
+                                if (data.equals("[DONE]")) { complete = true; break; }
+                                com.fasterxml.jackson.databind.JsonNode event;
+                                try { event = json.readTree(data); }
+                                catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+                                    throw new ModelCallException(ModelCallException.Kind.INVALID_RESPONSE, "模型流事件不是合法 JSON，请核对接口协议");
+                                }
+                                if (event.has("error")) throw new ModelCallException(ModelCallException.Kind.BAD_REQUEST, "模型流返回错误，请核对网关参数");
+                                ModelHttpInterceptor.usage(event, call);
+                                for (var choice : event.path("choices")) {
+                                    var delta = choice.path("delta");
+                                    if (delta.has("tool_calls")) throw new ModelCallException(ModelCallException.Kind.BAD_REQUEST, "纯文本模型阶段不允许工具调用");
+                                    if (delta.path("content").isTextual()) {
+                                        if (first) { call.progress.accept("model-streaming", "已收到模型输出，正在接收生成内容"); first = false; }
+                                        text.append(delta.path("content").asText());
+                                    }
+                                    if (choice.path("finish_reason").asText().equals("stop")) complete = true;
+                                }
+                            } else if (line.startsWith("data:")) { frame.append(line.substring(5).stripLeading()).append('\n'); }
+                        }
+                    }
+                    if (!complete) throw new ModelCallException(ModelCallException.Kind.TRANSIENT, "模型流意外中断，未收到完成标记");
+                    return text.toString();
+                });
     }
 
     /**
@@ -259,13 +423,25 @@ public class DeepSeekModelGateway implements ModelGateway {
      * @return ChatClient
      */
     private KeyClient createClient(String baseUrl, String apiKey, String defaultModel) {
-        OpenAiApi api = OpenAiApi.builder().baseUrl(baseUrl).apiKey(apiKey).build();
+        var httpClient = HttpClient.newBuilder().connectTimeout(properties.getExecution().getConnectTimeout()).build();
+        var factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(properties.getExecution().getGenerationTimeout());
+        var rest = RestClient.builder().requestFactory(factory).requestInterceptor(new ModelHttpInterceptor());
+        OpenAiApi api = OpenAiApi.builder().baseUrl(baseUrl).apiKey(apiKey).restClientBuilder(rest.clone()).build();
         OpenAiChatModel model = OpenAiChatModel.builder().openAiApi(api)
-                .defaultOptions(OpenAiChatOptions.builder().model(defaultModel).temperature(0.2).build())
-                .build();
+                .retryTemplate(RetryTemplate.builder().maxAttempts(1).build())
+                .defaultOptions(OpenAiChatOptions.builder().model(defaultModel).temperature(0.2).build()).build();
         ChatClient runtimeClient = ChatClient.create(model);
         ChatClient sourceClient = repoFileReader == null ? runtimeClient : ChatClient.builder(model).defaultTools(repoFileReader).build();
-        return new KeyClient(sourceClient, runtimeClient);
+        RestClient streaming = rest.clone().baseUrl(baseUrl).defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey).build();
+        return new KeyClient(sourceClient, runtimeClient, streaming);
+    }
+
+    private static String safeEndpoint(String value) {
+        try {
+            var uri = java.net.URI.create(value);
+            return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
+        } catch (RuntimeException invalid) { return "configured-endpoint"; }
     }
 
     /**
@@ -349,6 +525,6 @@ public class DeepSeekModelGateway implements ModelGateway {
      *
      * @param client 模型客户端
      */
-    private record KeyClient(ChatClient client, ChatClient runtimeClient) {
+    private record KeyClient(ChatClient client, ChatClient runtimeClient, RestClient http) {
     }
 }

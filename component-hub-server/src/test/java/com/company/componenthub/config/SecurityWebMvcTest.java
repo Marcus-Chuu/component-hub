@@ -35,6 +35,14 @@ class SecurityWebMvcTest {
     }
 
     @Test
+    void initialPasswordCannotBypassThePageGuard() throws Exception {
+        mvc.perform(delete("/api/admin/files/1").with(jwt().jwt(token -> token.claim("passwordChangeRequired", true))
+                .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(fileObjectService);
+    }
+
+    @Test
     void allowsMaintainerAndAdmin() throws Exception {
         mvc.perform(delete("/api/admin/files/1").with(jwt().authorities(new SimpleGrantedAuthority("ROLE_MAINTAINER"))))
                 .andExpect(status().isOk());

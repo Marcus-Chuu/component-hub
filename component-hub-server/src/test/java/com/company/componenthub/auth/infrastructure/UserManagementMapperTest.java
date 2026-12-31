@@ -33,6 +33,7 @@ class UserManagementMapperTest {
                 .contains("set deleted = 1","version_lock = version_lock + 1","version_lock = ?").doesNotContain("delete from");
         assertThat(sql(configuration,"UserManagementMapper.lockAdminRole",Map.of())).contains("for update");
         assertThat(sql(configuration,"AuthMapper.countEmployee",Map.of("employeeNo","E2"))).doesNotContain("deleted = 0");
-        assertThat(sql(configuration,"AuthMapper.findSession",Map.of("userId",2L))).contains("u.deleted = 0").doesNotContain("password");
+        assertThat(sql(configuration,"AuthMapper.findSession",Map.of("userId",2L)))
+                .contains("u.deleted = 0", "password_change_required").doesNotContain("password_hash");
     }
 }

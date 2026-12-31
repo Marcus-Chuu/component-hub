@@ -16,6 +16,12 @@ public interface AutoDraftSettingMapper {
      */
     Boolean findEnabled();
 
+    /** 尚未配置时返回 null，由扫描服务读取部署默认值。 */
+    String findOverwrite();
+
+    /** 保存同名组件策略，保持定时开关不变。 */
+    int updateOverwrite(@Param("policy") String policy, @Param("userId") Long userId);
+
     /**
      * description : 初始化开关配置行
      *

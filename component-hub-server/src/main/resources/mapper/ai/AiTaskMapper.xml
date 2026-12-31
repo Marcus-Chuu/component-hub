@@ -47,6 +47,14 @@
          where r.task_id = #{taskId} and r.deleted = 0
     </select>
 
+    <select id="recent" resultType="com.company.componenthub.ai.infrastructure.mapper.AiTaskMapper$AiTaskRow">
+        select * from (select id, source_type as sourceType, status, stage, progress, system_id as systemId,
+            component_type as componentType, entry_path as entryPath, model_name as modelName,
+            error_code as errorCode, error_message as errorMessage, created_by as createdBy,
+            created_at as createdAt, updated_at as updatedAt from ai_parse_task
+            where created_by=#{userId} and deleted=0 order by created_at desc,id desc) where rownum &lt;= 20
+    </select>
+
     <update id="cancel">
         update ai_parse_task
            set status = 'CANCELLED', stage = 'cancelled', updated_by = #{userId}, updated_at = systimestamp
@@ -80,14 +88,14 @@
         update ai_parse_task
            set status = 'COMPLETED', stage = 'completed', progress = 100, model_name = #{modelName},
                updated_by = #{userId}, updated_at = systimestamp
-         where id = #{id} and status &lt;&gt; 'CANCELLED'
+         where id = #{id} and status = 'RUNNING'
     </update>
 
     <update id="fail">
         update ai_parse_task
            set status = 'FAILED', stage = 'failed', error_code = #{errorCode},
                error_message = #{errorMessage}, updated_at = systimestamp
-         where id = #{id}
+         where id = #{id} and status = 'RUNNING'
     </update>
 
     <insert id="insertSource">

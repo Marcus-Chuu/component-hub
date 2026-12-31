@@ -1,6 +1,7 @@
 package com.company.componenthub.ai.application;
 
 import com.company.componenthub.ai.infrastructure.mapper.AutoDraftMapper;
+import com.company.componenthub.ai.infrastructure.mapper.AutoDraftSettingMapper;
 import com.company.componenthub.ai.model.ModelGateway;
 import com.company.componenthub.category.application.CategoryService;
 import com.company.componenthub.component.application.AdminComponentService;
@@ -162,7 +163,7 @@ class AutoDraftScanAcceptanceTest {
         properties.setMaxComponents(20);
         properties.setMaxScanResults(200);
         properties.setOverwrite(overwrite);
-        return new AutoDraftService(autoDraftMapper, gateway, new RuleDraftParser(), new PreviewAssembler(),
+        return new AutoDraftService(autoDraftMapper, mock(AutoDraftSettingMapper.class), gateway, new AiDraftGenerator(gateway, new RuleDraftParser(), new ObjectMapper()), new ComponentDiscovery(gateway, properties, new ObjectMapper()), new PreviewAssembler(),
                 previewBundle, new ObjectMapper(), adminComponentService, properties, worktreeService,
                 repositoryService, categoryService, Runnable::run, Duration.ofSeconds(30), 2 * 1024 * 1024);
     }
@@ -280,12 +281,12 @@ class AutoDraftScanAcceptanceTest {
         AdminComponentService adminComponentService = mock(AdminComponentService.class);
         ModelGateway gateway = gateway("[]");
 
-        // 该提交号已经成功扫描过：定时任务按增量跳过，不产生任何草稿与日志
+        // 该提交号已经成功扫描过：定时任务按增量跳过，记录跳过原因，不生成草稿
         AutoDraftService service = service(workTree, gateway, autoDraftMapper, adminComponentService, "commit-1");
         service.run();
 
         verify(adminComponentService, never()).create(any(), any());
-        verify(autoDraftMapper, never()).insertLog(any(), any(), any(), anyInt(), anyInt(), any(), any());
+        verify(autoDraftMapper).insertLog(eq(1L), eq("commit-1"), eq("SKIPPED"), eq(0), eq(0), argThat(note -> note.contains("无新提交")), anyLong());
     }
 
     @Test
@@ -353,7 +354,8 @@ class AutoDraftScanAcceptanceTest {
         when(categoryService.resolveId(1L, "BASE", "数据展示")).thenReturn(2L);
         // 该编码已存在且策略为覆盖：版本号要接续库里的 v1.0.0
         when(autoDraftMapper.findComponentId("MetricCard")).thenReturn(1012L);
-        when(autoDraftMapper.findVersionByCode("MetricCard")).thenReturn("v1.0.0");
+        when(autoDraftMapper.findWritableDraft(1012L, 1L, 0L))
+                .thenReturn(new AutoDraftMapper.DraftVersion("v1.0.0", 6));
 
         service.run();
 
@@ -365,6 +367,7 @@ class AutoDraftScanAcceptanceTest {
         assertThat(updates.getValue().basicInfo().categoryId()).isEqualTo(2L);
         // 版本号在库里版本基础上 +1，而不是沿用模型或默认值
         assertThat(updates.getValue().basicInfo().versionNo()).isEqualTo("v1.0.1");
+        assertThat(updates.getValue().versionLock()).isEqualTo(6);
         // 模型对别的入口也返回了 MetricCard：必须按目录名纠正，不能顶替 MetricCard 组件
         verify(adminComponentService, never())
                 .create(argThat(request -> "MetricCard".equals(request.basicInfo().code())), any());

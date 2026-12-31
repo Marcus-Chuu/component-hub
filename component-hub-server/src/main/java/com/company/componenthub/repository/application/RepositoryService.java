@@ -9,7 +9,7 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.transport.CredentialsProvider;
-import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import org.eclipse.jgit.api.errors.TransportException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -179,14 +179,20 @@ public class RepositoryService {
         CurrentUser.UserIdentity user = currentUser.required();
         RepositoryDtos.RepositoryItem item = findRequired(id);
         assertScope(user, item.departmentId());
+        CredentialsProvider provider = null;
         try {
             if (item.repoUrl().startsWith("file:")) {
                 return checkLocalRepository(item);
             }
-            Git.lsRemoteRepository().setRemote(item.repoUrl()).setHeads(true).setTimeout(10)
-                    .setCredentialsProvider(credentialsProvider(repositoryMapper.findCredentials(item.systemId())))
-                    .call();
-            return new RepositoryDtos.CheckResult(true, "仓库连接成功", item.defaultBranch());
+            provider = RepositoryGitAccess.provider(item.repoUrl(), repositoryMapper.findCredentials(item.systemId()));
+            var heads = Git.lsRemoteRepository().setRemote(item.repoUrl()).setHeads(true).setTimeout(10)
+                    .setCredentialsProvider(provider).call();
+            boolean found = heads.stream().anyMatch(ref -> ref.getName().equals(RepositoryGitAccess.branchRef(item.defaultBranch())));
+            return new RepositoryDtos.CheckResult(found, found ? "仓库连接成功，默认分支可访问" : "仓库可访问，但未找到默认分支，请核对分支名称",
+                    item.defaultBranch());
+        } catch (TransportException exception) {
+            return new RepositoryDtos.CheckResult(false, RepositoryGitAccess.failure(item.repoUrl(), provider, exception).getMessage(),
+                    item.defaultBranch());
         } catch (BusinessException exception) {
             throw exception;
         } catch (Exception exception) {
@@ -207,6 +213,9 @@ public class RepositoryService {
         Path path = Path.of(URI.create(item.repoUrl()));
         try (Repository repository = new FileRepositoryBuilder().findGitDir(path.toFile()).build()) {
             if (repository.getObjectDatabase().exists()) {
+                if (repository.exactRef(RepositoryGitAccess.branchRef(item.defaultBranch())) == null) {
+                    return new RepositoryDtos.CheckResult(false, "本地仓库未找到默认分支，请核对分支名称", item.defaultBranch());
+                }
                 return new RepositoryDtos.CheckResult(true, "本地 Git 仓库可用", item.defaultBranch());
             }
         }
@@ -281,20 +290,6 @@ public class RepositoryService {
         String accessToken = trimToNull(request.accessToken());
         return new RepositoryDtos.SaveRequest(request.systemId(), request.repoUrl(), request.defaultBranch(),
                 request.pathAliases(), request.enabled(), request.remark(), request.versionLock(), username, accessToken);
-    }
-
-    /**
-     * description : 构造 JGit 认证凭据；无令牌时返回 null 走匿名/SSH 认证
-     *
-     * @param credentials 仓库凭据
-     * @return JGit 凭据
-     */
-    private CredentialsProvider credentialsProvider(RepositoryDtos.Credentials credentials) {
-        if (credentials == null || credentials.accessToken() == null || credentials.accessToken().isBlank()) {
-            return null;
-        }
-        return new UsernamePasswordCredentialsProvider(
-                credentials.username() == null ? "" : credentials.username(), credentials.accessToken());
     }
 
     /**

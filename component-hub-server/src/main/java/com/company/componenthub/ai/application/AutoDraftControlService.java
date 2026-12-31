@@ -107,7 +107,7 @@ public class AutoDraftControlService {
      */
     public AutoDraftDtos.SettingView view() {
         return new AutoDraftDtos.SettingView(enabled(), autoDraftService.isRunning(), properties.getCron(),
-                properties.getOverwrite().name(), properties.getMaxComponents(), properties.getMaxScanResults(),
+                autoDraftService.overwritePolicy().name(), properties.getMaxComponents(), properties.getMaxScanResults(),
                 autoDraftService.modelName(), repositoryService.enabledRepositories().size());
     }
 
@@ -127,6 +127,22 @@ public class AutoDraftControlService {
         auditService.success(user.id(), "AUTO_DRAFT_SETTING_UPDATE", "AUTO_DRAFT_SETTING", 1L,
                 enabled ? "启用定时扫描" : "停用定时扫描");
         log.info("自动扫描开关已更新：enabled={}，操作人={}", enabled, user.id());
+        return view();
+    }
+
+    /** 更改策略只影响后续扫描，保留本轮开始时的选择。 */
+    public AutoDraftDtos.SettingView updateOverwrite(String policy) {
+        CurrentUser.UserIdentity user = currentUser.required();
+        if (!user.admin()) throw new BusinessException("AUTH_403", "只有管理员可以修改自动扫描覆盖策略");
+        if (!"SKIP".equals(policy) && !"OVERWRITE".equals(policy)) {
+            throw new BusinessException("AUTO_DRAFT_SETTING", "覆盖策略仅支持 SKIP 或 OVERWRITE");
+        }
+        enabled(); // 首次使用时按部署配置初始化单行设置
+        if (settingMapper.updateOverwrite(policy, user.id()) != 1) {
+            throw new BusinessException("AUTO_DRAFT_SETTING", "扫描设置保存失败，请刷新后重试");
+        }
+        auditService.success(user.id(), "AUTO_DRAFT_SETTING_UPDATE", "AUTO_DRAFT_SETTING", 1L,
+                "自动扫描覆盖策略 " + policy);
         return view();
     }
 

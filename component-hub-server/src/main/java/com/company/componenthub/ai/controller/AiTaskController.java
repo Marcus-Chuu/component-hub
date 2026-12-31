@@ -46,6 +46,16 @@ public class AiTaskController {
         return ApiResponse.success(service.config());
     }
 
+    @GetMapping
+    public ApiResponse<java.util.List<AiDtos.TaskStatus>> recent() {
+        return ApiResponse.success(service.recent());
+    }
+
+    @PostMapping("/{taskId}/retry")
+    public ApiResponse<AiDtos.TaskCreated> retry(@PathVariable Long taskId) {
+        return ApiResponse.success(service.retry(taskId));
+    }
+
     /**
      * description : 创建仓库解析任务
      *

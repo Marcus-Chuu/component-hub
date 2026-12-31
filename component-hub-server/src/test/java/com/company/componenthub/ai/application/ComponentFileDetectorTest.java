@@ -56,10 +56,22 @@ class ComponentFileDetectorTest {
     @Test
     void rejectsNonVueAndRootFiles() {
         assertThat(ComponentFileDetector.inspect("src/utils/date.ts", "export const format = () => ''").reason())
-                .isEqualTo("不是 .vue 单文件组件");
+                .isEqualTo("不是 .vue/.tsx/.jsx 组件源码");
         assertThat(ComponentFileDetector.inspect("Button.vue", componentSource()).reason()).contains("仓库根目录");
         assertThat(ComponentFileDetector.inspect("src/App.vue", componentSource()).reason()).contains("应用入口");
         assertThat(ComponentFileDetector.inspect("src/index.vue", componentSource()).component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/main.tsx", "export const Main = () => <App />;").reason()).contains("应用入口");
+    }
+
+    @Test
+    void acceptsReactTsxAndJsxComponentsWhileRejectingNonComponentHooks() {
+        String reactBtn = "export interface ButtonProps { label: string; }\nexport const Button = ({ label }: ButtonProps) => <button>{label}</button>;";
+        assertThat(ComponentFileDetector.inspect("src/components/Button/index.tsx", reactBtn).component()).isTrue();
+        assertThat(ComponentFileDetector.inspect("src/features/SharedBadge.tsx", reactBtn).component()).isTrue();
+        String reactPage = "export const OrderPage = () => <main>Order</main>;";
+        assertThat(ComponentFileDetector.inspect("src/pages/OrderPage.tsx", reactPage).component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/Button/Button.test.tsx", reactBtn).component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/useHelper.tsx", "export function useHelper() { return 1; }").component()).isFalse();
     }
 
     @Test
@@ -99,5 +111,26 @@ class ComponentFileDetectorTest {
         assertThat(ComponentFileDetector.isScannablePath("src/utils/date.ts")).isFalse();
         assertThat(ComponentFileDetector.isScannablePath("src/components/DataCard/types.ts")).isFalse();
         assertThat(ComponentFileDetector.isScannablePath("test/Button.vue")).isFalse();
+    }
+
+    @Test void rejectsFalsePositivesButAcceptsVueRenderAndReactWrappers() {
+        assertThat(ComponentFileDetector.inspect("src/components/format.tsx",
+                "export const MapValues = <T>(input: Array<T>) => input;").component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/columns.jsx",
+                "export const columns = [{render: () => <span/>}]").component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/Empty.vue",
+                "<!-- <template>旧入口</template> --><script>export default {}</script>").component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("app/accounts/page.tsx",
+                "export default function Page(props: Props){return <PageView/>}").component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/X.cy.tsx",
+                "export default () => <Button/>").component()).isFalse();
+        assertThat(ComponentFileDetector.inspect("src/components/Icon.vue",
+                "<script>export default { render(h){return h('span')} }</script>").component()).isTrue();
+        assertThat(ComponentFileDetector.inspect("src/components/Search.tsx",
+                "export const Search = () => <input onChange={e => update(e.target.value)} />").component()).isTrue();
+        assertThat(ComponentFileDetector.inspect("src/features/Status.tsx",
+                "export const Status = memo((props: StatusProps) => <span>{props.title}</span>)").component()).isTrue();
+        assertThat(ComponentFileDetector.inspect("src/views/Order/components/Toolbar.jsx",
+                "export default function Toolbar() { return <button/> }").component()).isTrue();
     }
 }
